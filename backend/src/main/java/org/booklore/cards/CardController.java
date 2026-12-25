@@ -93,7 +93,8 @@ public class CardController {
     }
 
     @PostMapping("/library")
-    void createLibrary() {
+    @Transactional
+    public void createLibrary() {
         db.update("INSERT INTO card_library(user_id) VALUES (?) ON DUPLICATE KEY UPDATE user_id=VALUES(user_id)",
                 currentUserId());
     }
@@ -174,7 +175,8 @@ public class CardController {
     }
 
     @PutMapping("/{id}")
-    void edit(@PathVariable long id, @RequestParam long version, @RequestBody @Valid Entry entry) {
+    @Transactional
+    public void edit(@PathVariable long id, @RequestParam long version, @RequestBody @Valid Entry entry) {
         checkFinish(entry);
         try {
             requireChange(db.update("""
@@ -188,7 +190,8 @@ public class CardController {
     }
 
     @DeleteMapping("/{id}")
-    void remove(@PathVariable long id, @RequestParam long version) {
+    @Transactional
+    public void remove(@PathVariable long id, @RequestParam long version) {
         requireChange(db.update("DELETE FROM card_inventory WHERE id=? AND user_id=? AND version=?", id, owner(), version));
     }
 

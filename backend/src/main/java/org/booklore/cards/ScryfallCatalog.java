@@ -6,6 +6,7 @@ import org.booklore.exception.APIException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,6 +25,7 @@ import java.util.zip.GZIPInputStream;
 class ScryfallCatalog {
     private final JdbcTemplate db;
     private final ObjectMapper json;
+    private final TransactionTemplate transactions;
     private final AtomicBoolean running = new AtomicBoolean();
     private volatile boolean failed;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -103,10 +105,11 @@ class ScryfallCatalog {
         }
         if (count == 0) throw new IOException("Empty Scryfall catalog");
         if (!batch.isEmpty()) flush(batch);
-        db.update("""
+        int printingCount = count;
+        transactions.executeWithoutResult(status -> db.update("""
                 INSERT INTO card_sync VALUES ('scryfall', NOW(), ?)
                 ON DUPLICATE KEY UPDATE synced_at=NOW(), printing_count=VALUES(printing_count)
-                """, count);
+                """, printingCount));
     }
 
     static boolean contains(JsonNode array, String value) {
@@ -115,11 +118,11 @@ class ScryfallCatalog {
     }
 
     private void flush(List<Object[]> rows) {
-        db.batchUpdate("""
+        transactions.executeWithoutResult(status -> db.batchUpdate("""
                 INSERT INTO card_printing (id,name,set_code,collector_number,metadata) VALUES (?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE name=VALUES(name), set_code=VALUES(set_code),
                   collector_number=VALUES(collector_number), metadata=VALUES(metadata)
-                """, rows);
+                """, rows));
         rows.clear();
     }
 

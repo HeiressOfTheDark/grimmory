@@ -1,5 +1,6 @@
 package org.booklore.cards;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.booklore.config.security.service.AuthenticationService;
 import org.booklore.exception.APIException;
 import org.booklore.model.dto.BookLoreUser;
@@ -7,7 +8,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -29,31 +31,46 @@ class CardInventoryTest {
             {"id":"%s","games":["paper"],"name":"Example","set":"tst","collector_number":"001a","finishes":["nonfoil","foil"],"card_faces":[{"name":"Front"},{"name":"Back"}]}
             """.formatted(ID);
 
+    @EnableTransactionManagement
+    static class TransactionConfig {}
+
     @Test
     void personalInventory() throws IOException {
-        try (var maria = new MariaDBContainer("mariadb:11.4")) {
+        try (var maria = new MariaDBContainer("mariadb:11.4"); var source = new HikariDataSource()) {
             maria.start();
-            verifyInventory(new DriverManagerDataSource(maria.getJdbcUrl(), maria.getUsername(), maria.getPassword()));
+            source.setJdbcUrl(maria.getJdbcUrl());
+            source.setUsername(maria.getUsername());
+            source.setPassword(maria.getPassword());
+            source.setAutoCommit(false);
+            try (var context = new AnnotationConfigApplicationContext()) {
+                verifyInventory(source, context);
+            }
         }
     }
 
-    void verifyInventory(DriverManagerDataSource source) throws IOException {
+    void verifyInventory(HikariDataSource source, AnnotationConfigApplicationContext context) throws IOException {
         var db = new JdbcTemplate(source);
         db.execute("CREATE TABLE users (id BIGINT PRIMARY KEY)");
-        db.execute("INSERT INTO users VALUES (1),(2),(3)");
+        var manager = new DataSourceTransactionManager(source);
+        var transactions = new TransactionTemplate(manager);
+        transactions.executeWithoutResult(status -> db.execute("INSERT INTO users VALUES (1),(2),(3)"));
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V150_1__Card_collection.sql")).execute(source);
         var mapper = new ObjectMapper();
-        var catalog = new ScryfallCatalog(db, mapper);
+        var catalog = new ScryfallCatalog(db, mapper, transactions);
         catalog.importCards(new BufferedReader(new StringReader(CARDS)));
         assertEquals(1, catalog.status().count());
-        db.update("INSERT INTO card_inventory(user_id,printing_id,finish,grade,location,quantity) VALUES(3,?,'foil','NM','Box',4)", ID.toString());
+        transactions.executeWithoutResult(status -> db.update("INSERT INTO card_inventory(user_id,printing_id,finish,grade,location,quantity) VALUES(3,?,'foil','NM','Box',4)", ID.toString()));
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V150_2__Opt_in_card_library.sql")).execute(source);
 
         var auth = mock(AuthenticationService.class);
         var user = BookLoreUser.builder().id(1L).build();
         when(auth.getAuthenticatedUser()).thenReturn(user);
-        var restore = new InventoryRestore(db, new TransactionTemplate(new DataSourceTransactionManager(source)));
-        var api = new CardController(auth, catalog, db, mapper, restore);
+        var restore = new InventoryRestore(db, transactions);
+        context.register(TransactionConfig.class);
+        context.registerBean(DataSourceTransactionManager.class, () -> manager);
+        context.registerBean(CardController.class, () -> new CardController(auth, catalog, db, mapper, restore));
+        context.refresh();
+        var api = context.getBean(CardController.class);
         assertEquals("Back", api.search("tst 001a", 0).getFirst().at("/card_faces/1/name").asString());
         assertTrue(api.search("%", 0).isEmpty());
         var add = new CardController.Entry(ID, 2, "nonfoil", "NM", "Box 1");
