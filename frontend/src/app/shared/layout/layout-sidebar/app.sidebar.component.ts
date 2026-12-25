@@ -1,3 +1,4 @@
+import {CardLibraryService} from '../../../features/cards/card-library.service';
 import {
   afterNextRender,
   ChangeDetectionStrategy,
@@ -179,6 +180,7 @@ function isNewerVersion(latest: string | undefined, current: string | undefined)
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AppSidebarComponent {
+  private readonly cards = inject(CardLibraryService);
   private readonly libraryService = inject(LibraryService);
   private readonly libraryHealthService = inject(LibraryHealthService);
   private readonly shelfService = inject(ShelfService);
@@ -332,7 +334,15 @@ export class AppSidebarComponent {
       buildLibrarySection(
         this.libraryService.libraries(),
         this.translate,
-        { health: this.libraryHealthService, create: createAction('createLibrary') },
+        {
+          health: this.libraryHealthService,
+          cardLibrary: this.cards.created(),
+          create: createAction('createLibrary') ?? (this.cards.created() === false ? {
+            id: 'createPersonalLibrary',
+            label: this.translate('layout.menu.createLibrary'),
+            action: this.actionHandlers.createLibrary,
+          } : null),
+        },
       ),
       buildShelfSection(
         this.shelfService.shelves(),

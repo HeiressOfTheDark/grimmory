@@ -1,0 +1,118 @@
+package org.booklore.cards;
+
+import org.booklore.config.security.service.AuthenticationService;
+import org.booklore.exception.APIException;
+import org.booklore.model.dto.BookLoreUser;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.testcontainers.mariadb.MariaDBContainer;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.*;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@Tag("database")
+class CardInventoryTest {
+    private static final UUID ID = UUID.fromString("11111111-2222-3333-4444-555555555555");
+    private static final String CARDS = """
+            {"games":["arena"]}
+            {"id":"%s","games":["paper"],"name":"Example","set":"tst","collector_number":"001a","finishes":["nonfoil","foil"],"card_faces":[{"name":"Front"},{"name":"Back"}]}
+            """.formatted(ID);
+
+    @Test
+    void personalInventory() throws IOException {
+        try (var maria = new MariaDBContainer("mariadb:11.4")) {
+            maria.start();
+            verifyInventory(new DriverManagerDataSource(maria.getJdbcUrl(), maria.getUsername(), maria.getPassword()));
+        }
+    }
+
+    void verifyInventory(DriverManagerDataSource source) throws IOException {
+        var db = new JdbcTemplate(source);
+        db.execute("CREATE TABLE users (id BIGINT PRIMARY KEY)");
+        db.execute("INSERT INTO users VALUES (1),(2),(3)");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V150_1__Card_collection.sql")).execute(source);
+        var mapper = new ObjectMapper();
+        var catalog = new ScryfallCatalog(db, mapper);
+        catalog.importCards(new BufferedReader(new StringReader(CARDS)));
+        assertEquals(1, catalog.status().count());
+        db.update("INSERT INTO card_inventory(user_id,printing_id,finish,grade,location,quantity) VALUES(3,?,'foil','NM','Box',4)", ID.toString());
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V150_2__Opt_in_card_library.sql")).execute(source);
+
+        var auth = mock(AuthenticationService.class);
+        var user = BookLoreUser.builder().id(1L).build();
+        when(auth.getAuthenticatedUser()).thenReturn(user);
+        var restore = new InventoryRestore(db, new TransactionTemplate(new DataSourceTransactionManager(source)));
+        var api = new CardController(auth, catalog, db, mapper, restore);
+        assertEquals("Back", api.search("tst 001a", 0).getFirst().at("/card_faces/1/name").asString());
+        assertTrue(api.search("%", 0).isEmpty());
+        var add = new CardController.Entry(ID, 2, "nonfoil", "NM", "Box 1");
+        user.setId(3L);
+        assertTrue(api.hasLibrary());
+        assertEquals(4, api.inventory("", 0, "name").copies());
+        user.setId(1L);
+        assertFalse(api.hasLibrary());
+        assertThrows(APIException.class, () -> api.add(add));
+        assertThrows(APIException.class, () -> api.inventory("", 0, "name"));
+        api.createLibrary();
+        api.createLibrary();
+        assertTrue(api.hasLibrary());
+        var first = api.add(add);
+        var second = api.add(add);
+        assertEquals(4, second.quantity());
+        assertEquals(first.id(), second.id());
+        assertThrows(APIException.class, () -> api.remove(first.id(), first.version()));
+        var row = api.inventory("", 0, "name").items().getFirst();
+        assertEquals(4, row.quantity());
+        assertThrows(APIException.class, () -> api.add(new CardController.Entry(ID, 1, "etched", "LP", "")));
+        assertEquals("001a", api.export().getFirst().collectorNumber());
+        user.setId(2L);
+        assertFalse(api.hasLibrary());
+        api.createLibrary();
+        assertTrue(api.export().isEmpty());
+        assertEquals(0, api.inventory("", 0, "name").copies());
+        assertThrows(APIException.class, () -> api.remove(row.id(), row.version()));
+        assertThrows(APIException.class, () -> api.edit(row.id(), row.version(), add));
+        api.add(add);
+        user.setId(1L);
+        api.edit(row.id(), row.version(), new CardController.Entry(ID, 3, "foil", "LP", "Box 2"));
+        assertThrows(APIException.class, () -> api.edit(row.id(), row.version(), add));
+        catalog.importCards(new BufferedReader(new StringReader(CARDS.replace("Example", "Renamed"))));
+        var saved = api.inventory("Box 2", 0, "location").items().getFirst();
+        assertEquals(3, saved.quantity());
+        assertEquals("Renamed", saved.card().path("name").asString());
+        var backup = mapper.readTree(mapper.writeValueAsString(api.export()));
+        assertThrows(APIException.class, () -> api.restore(backup));
+        api.remove(saved.id(), saved.version());
+        var original = (ObjectNode) backup.get(0);
+        var missing = original.deepCopy();
+        missing.put("scryfallId", UUID.randomUUID().toString());
+        assertThrows(APIException.class, () -> api.restore(mapper.createArrayNode().add(backup.get(0)).add(missing)));
+        assertTrue(api.export().isEmpty());
+        assertThrows(APIException.class, () -> api.restore(mapper.createArrayNode().add(backup.get(0)).add(backup.get(0))));
+        assertTrue(api.export().isEmpty());
+        var many = mapper.createArrayNode();
+        for (int n = 0; n < 501; n++) {
+            many.add(original.deepCopy().put("location", "Box " + n));
+        }
+        ((ObjectNode) many.get(500)).put("finish", "etched");
+        assertThrows(APIException.class, () -> api.restore(many));
+        assertTrue(api.export().isEmpty());
+        api.restore(backup);
+        assertEquals(backup, mapper.readTree(mapper.writeValueAsString(api.export())));
+        var restored = api.inventory("", 0, "name").items().getFirst();
+        api.remove(restored.id(), restored.version());
+        assertEquals(0, api.inventory("", 0, "name").stacks());
+        assertTrue(api.hasLibrary());
+    }
+}

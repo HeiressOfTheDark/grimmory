@@ -1,0 +1,136 @@
+<main>
+  <header>
+    <div>
+      <small>PRIVATE COLLECTION</small>
+      <h1>Magic: The Gathering</h1>
+      @if (!adding) { <span>{{inventory().copies}} cards · {{inventory().stacks}} inventory entries{{filter ? ' matching filter' : ''}}</span> }
+    </div>
+    @if (adding || selected()) {
+      <button [disabled]="busy()" (click)="close()">Back to collection</button>
+    } @else {
+      <button class="primary" [disabled]="busy() || !catalog()?.count" (click)="reset(true)">+ Add Physical Card</button>
+    }
+  </header>
+  @if (error()) { <p role="alert">{{error()}}</p> }
+  @if (message()) { <p role="status">{{message()}}</p> }
+  @if (catalog(); as state) {
+    @if (!state.count || state.running || state.failed) {
+      <section>
+        @if (state.running) { Updating the shared Scryfall catalog. You can leave this page. }
+        @else if (state.failed) { Update failed. Check the server logs and retry. Saved cards are still available. }
+        @else { An administrator needs to download the shared Scryfall catalog before anyone can add cards. }
+      </section>
+    }
+    @if (user()?.permissions?.admin && !adding && !selected()) {
+      <div class="bar">
+        <button (click)="status(true)" [disabled]="state.running">{{state.count ? 'Update' : 'Download'}} Scryfall catalog</button>
+        @if (state.count) { <small>{{state.count}} printings · Updated {{state.lastSync}}</small> }
+      </div>
+    }
+  }
+  @if (selected(); as card) {
+    <section class="detail">
+      <div>
+        @if (image(card, back); as url) { <img [src]="url" [alt]="card.name"> }
+        @if (!card.image_uris && image(card, true)) {
+          <button (click)="back = !back">Flip card</button>
+        }
+      </div>
+      <div>
+        <h2>{{card.name}}</h2>
+        <p>{{card.set_name}} · {{card.set}} #{{card.collector_number}} · {{card.lang}} · {{card.rarity}}</p>
+        @for (face of card.card_faces ?? [card]; track $index) {
+          <strong>{{face.type_line}} {{face.mana_cost}}</strong>
+          <p class="rules">{{face.oracle_text}}</p>
+          @if (face.flavor_text) { <p><em>{{face.flavor_text}}</em></p> }
+          <small>{{face.artist}}</small>
+        }
+        <p><a [href]="card.scryfall_uri" target="_blank" rel="noopener noreferrer">View on Scryfall ↗</a></p>
+        <form #details="ngForm" (ngSubmit)="details.valid && save(card, adding)">
+          <div class="fields">
+            <label>Quantity<input #quantityBox name="quantity" type="number" min="1" max="1000000" required pattern="[1-9][0-9]*" [(ngModel)]="quantity"></label>
+            <label>Finish<select name="finish" [(ngModel)]="finish">
+              @for (f of card.finishes; track f) { <option [value]="f">{{f}}</option> }
+            </select></label>
+            <label>Condition<select name="grade" [(ngModel)]="grade">
+              @for (g of ['Unknown','NM','LP','MP','HP','DMG']; track g) { <option>{{g}}</option> }
+            </select></label>
+            <label>Location<input name="location" maxlength="160" placeholder="Box 01 / Row 1" [(ngModel)]="location"></label>
+          </div>
+          <div class="bar">
+            <button class="primary" [disabled]="busy() || !details.valid">{{editing ? 'Save changes' : 'Save & add another'}}</button>
+            @if (editing; as entry) {
+              <button type="button" [disabled]="busy()" (click)="remove(entry)">Remove entry</button>
+            } @else {
+              <button type="button" [disabled]="busy() || !details.valid" (click)="save(card,false)">Save & close</button>
+              <button type="button" [disabled]="busy()" (click)="selected.set(null)">Change printing</button>
+            }
+          </div>
+        </form>
+      </div>
+    </section>
+  } @else if (adding) {
+    <form class="bar" (ngSubmit)="search()">
+      <input class="set-code" name="setCode" placeholder="Set (optional)" aria-label="Keep set code for rapid entry" maxlength="24"
+             [(ngModel)]="setCode" (ngModelChange)="results.set(null)" [disabled]="busy()">
+      <input #searchBox name="query" [placeholder]="setCode.trim() ? 'Collector number' : 'Card name or set and number, e.g. m11 149'" aria-label="Find printing" [(ngModel)]="query" (ngModelChange)="results.set(null)" [disabled]="busy()">
+      <button class="primary" [disabled]="busy() || !query.trim()">Find printing</button>
+    </form>
+    @if (lastAdd(); as last) {
+      <section class="bar">
+        <strong>Last added</strong> {{last.added}} × {{last.entry.card.name}} · {{last.entry.card.set}} #{{last.entry.card.collector_number}}
+        · {{last.entry.finish}} · {{last.entry.grade}} · {{last.entry.location || 'Unassigned'}}
+        <button [disabled]="busy()" (click)="undo()">Undo last addition</button>
+      </section>
+    }
+    @if (results(); as cards) {
+      <div class="grid">
+        @for (card of cards; track card.id) {
+          <button class="tile" (click)="choose(card)" [disabled]="busy()">
+            @if (image(card); as url) { <img loading="lazy" [src]="url" [alt]="card.name"> }
+            <strong>{{card.name}}</strong>
+            <span>{{card.set_name}} · {{card.set}} #{{card.collector_number}} · {{card.lang}}</span>
+          </button>
+        } @empty { <p>No matching printings.</p> }
+      </div>
+      <div class="bar">
+        <button [disabled]="busy() || !resultPage" (click)="search(resultPage-1)">Previous</button>
+        <button [disabled]="busy() || cards.length < 40" (click)="search(resultPage+1)">Next</button>
+      </div>
+    }
+  } @else {
+    <form class="bar" (ngSubmit)="load()">
+      <input name="filter" aria-label="Filter inventory" placeholder="Name, set, box, condition, artist or type" [(ngModel)]="filter">
+      <select name="sort" aria-label="Sort by" [(ngModel)]="sort" (change)="load()">
+        @for (s of ['name','recent','quantity','location','set']; track s) { <option [value]="s">Sort by {{s}}</option> }
+      </select>
+      <button [disabled]="busy()">Filter</button>
+      <button type="button" [disabled]="busy()" (click)="exportInventory()">Export all JSON</button>
+      @if (catalog()?.count && !filter && !inventory().stacks) {
+        <input #backup hidden type="file" accept=".json,application/json"
+               (change)="backup.files?.[0] && restoreInventory(backup.files![0]); backup.value = ''">
+        <button type="button" [disabled]="busy()" (click)="backup.click()">Restore JSON</button>
+      }
+      <button type="button" (click)="list = !list">{{list ? 'Grid' : 'List'}}</button>
+    </form>
+    <div [class]="list ? 'list' : 'grid'">
+      @for (item of inventory().items; track item.id) {
+        <button class="tile" (click)="choose(item.card,item)" [disabled]="busy()">
+          @if (image(item.card); as url) { <img loading="lazy" [src]="url" [alt]="item.card.name"> }
+          <strong>{{item.quantity}} × {{item.card.name}}</strong>
+          <span>{{item.card.set}} #{{item.card.collector_number}} · {{item.card.lang}}</span>
+          <span>{{item.finish}} · {{item.grade}}</span>
+          <span>{{item.location || 'Unassigned'}}</span>
+        </button>
+      } @empty { <p>{{filter ? 'No matching entries.' : 'Your collection is empty.'}}</p> }
+    </div>
+    @if (page || inventory().stacks > 40) {
+      <div class="bar">
+        <button [disabled]="busy() || !page" (click)="load(page-1)">Previous</button>
+        Page {{page+1}}
+        <button [disabled]="busy() || (page+1)*40 >= inventory().stacks" (click)="load(page+1)">Next</button>
+      </div>
+    }
+  }
+  <footer>Card data and images from <a href="https://scryfall.com">Scryfall</a>. This collection manager is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.</footer>
+</main>

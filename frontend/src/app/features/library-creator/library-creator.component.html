@@ -7,7 +7,7 @@
         </div>
         <div class="header-text">
           <h1>{{ mode() === 'edit' ? t('titleEdit') : t('titleNew') }}</h1>
-          <p>{{ t('subtitle') }}</p>
+          @if (!cardMode()) { <p>{{ t('subtitle') }}</p> }
         </div>
       </div>
       <p-button
@@ -20,6 +20,22 @@
     </header>
 
     <div class="dialog-body">
+      @if (mode() === 'create' && canCreateBooks() && cards.created() === false) {
+        <div class="form-field">
+          <label for="library-type">Library type</label>
+          <select id="library-type" class="input-full" [disabled]="creatingCards()"
+                  [ngModel]="cardSelected()" (ngModelChange)="cardSelected.set($event)">
+            <option [ngValue]="false">Books</option>
+            <option [ngValue]="true">Magic: The Gathering</option>
+          </select>
+        </div>
+      }
+      @if (cardMode()) {
+        <section class="form-section">
+          <div class="section-header">Magic: The Gathering</div>
+          <p>Create a private library for your physical cards. No folder is required.</p>
+        </section>
+      } @else {
       <section class="form-section">
         <div class="section-header">
           <i class="pi pi-info-circle"></i>
@@ -258,11 +274,14 @@
           }
         </div>
       </section>
+      }
     </div>
 
     <footer class="dialog-footer">
       <div class="validation-status">
-        @if (!isLibraryDetailsValid() || !isDirectorySelectionValid()) {
+        @if (cardMode()) {
+          <span>{{ t('validation.readyCreate') }}</span>
+        } @else if (!isLibraryDetailsValid() || !isDirectorySelectionValid()) {
           <div class="status-message warning">
             <i class="pi pi-exclamation-circle"></i>
             <span>
@@ -293,7 +312,7 @@
           [label]="mode() === 'edit' ? t('buttonUpdate') : t('buttonCreate')"
           [icon]="mode() === 'edit' ? 'pi pi-save' : 'pi pi-check'"
           severity="primary"
-          [disabled]="!isLibraryDetailsValid() || !isDirectorySelectionValid()"
+          [disabled]="cardMode() ? creatingCards() || cards.created() !== false : !isLibraryDetailsValid() || !isDirectorySelectionValid()"
           (onClick)="createOrUpdateLibrary()"
         />
       </div>

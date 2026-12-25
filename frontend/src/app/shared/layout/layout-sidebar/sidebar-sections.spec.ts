@@ -76,6 +76,11 @@ describe('buildLibrarySection', () => {
       .toMatchObject({ id: 'library', create, items: [] });
   });
 
+  it('shows Magic only after the user creates a card library', () => {
+    expect(buildLibrarySection([], translate, {...libraryDeps, cardLibrary: true}).items)
+      .toMatchObject([{id: 'cards:mtg', routerLink: ['/cards/mtg']}]);
+  });
+
   it('lists libraries in creation order', () => {
     const libs = [library({ id: 3, name: 'Charlie' }), library({ id: 1, name: 'Alpha' })];
 

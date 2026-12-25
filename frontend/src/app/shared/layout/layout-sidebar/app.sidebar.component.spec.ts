@@ -1,3 +1,4 @@
+import { CardLibraryService } from '../../../features/cards/card-library.service';
 import { Component, computed, Signal, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
@@ -43,6 +44,7 @@ describe('AppSidebarComponent', () => {
   let fixture: ComponentFixture<AppSidebarComponent>;
   let component: AppSidebarComponent;
   let commandPaletteService: { open: ReturnType<typeof vi.fn> };
+  const cardCreated = signal<boolean | undefined>(undefined);
   let currentUser: WritableSignal<TestUser | null>;
   let saveUserSettings: ReturnType<typeof vi.fn<(variables: SaveUserSettingsVariables) => Promise<void>>>;
   let versionInfo: BehaviorSubject<AppVersion>;
@@ -66,6 +68,7 @@ describe('AppSidebarComponent', () => {
 
   beforeEach(() => {
     commandPaletteService = { open: vi.fn() };
+    cardCreated.set(undefined);
     currentUser = signal<TestUser | null>(null);
     saveUserSettings = vi.fn((_variables: SaveUserSettingsVariables) => Promise.resolve());
     versionInfo = new BehaviorSubject<AppVersion>({ current: '1.2.3', latest: '1.2.3' });
@@ -85,6 +88,7 @@ describe('AppSidebarComponent', () => {
       providers: [
         ...createQueryClientHarness().providers,
         provideRouter([{ path: '**', component: BlankPageComponent }]),
+        { provide: CardLibraryService, useValue: { created: cardCreated } },
         { provide: LibraryService, useValue: { libraries: signal([]) } },
         { provide: LibraryHealthService, useValue: { isUnhealthy: vi.fn(() => false) } },
         { provide: ShelfService, useValue: { shelves: signal([]) } },
@@ -159,7 +163,21 @@ describe('AppSidebarComponent', () => {
       expect(dialogLauncher['openMagicShelfCreateDialog']).toHaveBeenCalled();
     });
 
-    it('hides the empty Libraries section from users who cannot create libraries', async () => {
+    it('offers readers personal creation until they have a card library', async () => {
+      currentUser.set({ id: 2, name: 'Reader', username: 'reader', permissions: {}, userSettings: {} });
+      cardCreated.set(false);
+      await fixture.whenStable();
+      const create = () => sectionCreateButtons().find(button => button.getAttribute('aria-label') === 'Create Library');
+      expect(fixture.nativeElement.textContent).not.toContain('Magic: The Gathering');
+      create()?.click();
+      expect(dialogLauncher['openLibraryCreateDialog']).toHaveBeenCalled();
+      cardCreated.set(true);
+      await fixture.whenStable();
+      expect(create()).toBeUndefined();
+      expect(fixture.nativeElement.textContent).toContain('Magic: The Gathering');
+    });
+
+    it('hides the empty Libraries section while personal library status is loading', async () => {
       currentUser.set({ name: 'Reader', username: 'reader', permissions: { canUpload: true }, userSettings: {} });
       await fixture.whenStable();
 

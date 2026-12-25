@@ -19,6 +19,7 @@ export interface MainCounts {
 }
 
 export interface LibrarySectionDeps {
+  cardLibrary?: boolean;
   health: Pick<LibraryHealthService, 'isUnhealthy'>;
   create: NavItem | null;
 }
@@ -77,7 +78,7 @@ export function buildLibrarySection(
     id: 'library',
     label: translate('layout.menu.libraries'),
     create: deps.create ?? undefined,
-    items: inCreationOrder(libraries).map((library) => ({
+    items: [...inCreationOrder(libraries).map((library): SidebarLeaf => ({
       id: `library:${library.id}`,
       label: library.name,
       menuTarget: {type: 'library', entity: library},
@@ -86,7 +87,13 @@ export function buildLibrarySection(
       routerLink: [`/library/${library.id}/books`],
       bookScope: libraryBrowseScope(library.id),
       unhealthy: deps.health.isUnhealthy(library.id),
-    })),
+    })), ...(deps.cardLibrary ? [{
+      id: 'cards:mtg',
+      label: 'Magic: The Gathering',
+      icon: 'layers',
+      iconType: 'LUCIDE' as const,
+      routerLink: ['/cards/mtg'],
+    }] : [])],
   };
 }
 

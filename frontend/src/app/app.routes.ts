@@ -1,3 +1,4 @@
+import {cardLibraryGuard} from './features/cards/card-library.service';
 import {inject} from '@angular/core';
 import {Router, Routes} from '@angular/router';
 import {AppLayoutComponent} from './shared/layout/layout-main/app.layout.component';
@@ -54,6 +55,7 @@ export const routes: Routes = [
     children: [
       {path: 'dashboard', component: DashboardPageComponent},
       {path: 'dashboard/:rowId/books', resolve: {browseScope: dashboardRowScopeResolver}, children: bookBrowseRoutes()},
+      {path: 'cards/mtg', canActivate: [cardLibraryGuard], loadComponent: () => import('./features/cards/cards.component').then(m => m.CardsComponent)},
       {path: 'all-books', children: bookBrowseRoutes()},
       {path: 'settings', loadComponent: () => import('./features/settings/settings.component').then(m => m.SettingsComponent)},
       {path: 'library/:libraryId/books', canActivateChild: [validBookBrowseScope], children: bookBrowseRoutes()},

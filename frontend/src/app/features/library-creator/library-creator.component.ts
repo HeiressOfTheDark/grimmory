@@ -1,3 +1,5 @@
+import {CardLibraryService} from '../cards/card-library.service';
+import {UserService} from '../settings/user-management/user.service';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { DynamicDialogConfig, DynamicDialogRef } from '@openng/optimus-ui/dynamicdialog';
@@ -42,6 +44,15 @@ export class LibraryCreatorComponent {
   private readonly dialogLauncherService = inject(DialogLauncherService);
   private readonly dynamicDialogRef = inject(DynamicDialogRef);
   private readonly dynamicDialogConfig = inject(DynamicDialogConfig);
+  readonly cards = inject(CardLibraryService);
+  private readonly user = inject(UserService).currentUser;
+  readonly canCreateBooks = computed(() => {
+    const permissions = this.user()?.permissions;
+    return !!(permissions?.admin || permissions?.canManageLibrary);
+  });
+  readonly cardSelected = signal(false);
+  readonly creatingCards = signal(false);
+  readonly cardMode = computed(() => this.mode() === 'create' && (this.cardSelected() || !this.canCreateBooks()));
   private readonly libraryService = inject(LibraryService);
   private readonly messageService = inject(MessageService);
   private readonly router = inject(Router);
@@ -247,7 +258,25 @@ export class LibraryCreatorComponent {
     this.dynamicDialogRef.close();
   }
 
+  async createCards(): Promise<void> {
+    if (this.creatingCards() || this.cards.created() !== false) return;
+    this.creatingCards.set(true);
+    try {
+      await this.cards.create();
+      this.closeDialog();
+      void this.router.navigate(['/cards/mtg']);
+    } catch {
+      this.messageService.add({severity: 'error', summary: this.t.translate('libraryCreator.creator.toast.createFailedSummary')});
+    } finally {
+      this.creatingCards.set(false);
+    }
+  }
+
   createOrUpdateLibrary(): void {
+    if (this.cardMode()) {
+      void this.createCards();
+      return;
+    }
     const trimmedLibraryName = this.chosenLibraryName().trim();
     if (trimmedLibraryName && trimmedLibraryName !== this.editModeLibraryName()) {
       const exists = this.libraryService.doesLibraryExistByName(trimmedLibraryName);
