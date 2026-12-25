@@ -7,7 +7,7 @@ small, a, [role=status] { color: var(--primary-color); }
 a { text-decoration: underline; }
 p { margin-block: .8rem; }
 .rules { white-space: pre-line; }
-button, input, select, section {
+button, input, select, textarea, section {
   background: var(--card-background);
   border: 1px solid var(--border-color);
   border-radius: .65rem;
@@ -34,3 +34,8 @@ footer { margin-top: 3rem; max-width: 80ch; }
   .list img { display: none; }
 }
 .bar input.set-code { flex: 0 1 9rem; }
+
+textarea { resize: vertical; font-family: monospace; }
+.batch-row img { width: 3rem; margin: 0; }
+.batch-row div { flex: 1 1 14rem; }
+.batch-row > strong { min-width: 8rem; }

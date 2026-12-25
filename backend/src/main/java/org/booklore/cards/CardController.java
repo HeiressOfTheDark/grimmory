@@ -39,6 +39,30 @@ public class CardController {
                  @NotNull @Pattern(regexp = "NM|LP|MP|HP|DMG|Unknown") String grade,
                  @NotNull @Size(max = 160) String location) {}
 
+    record CardNumber(@NotBlank @Size(max = 24) String set, @NotBlank @Size(max = 64) String number) {}
+    record Preview(@NotEmpty @Size(max = 500) List<@NotNull @Valid CardNumber> numbers) {}
+    record Batch(@NotEmpty @Size(max = 500) List<@NotNull @Valid Entry> entries) {}
+
+    @PostMapping("/import/preview")
+    List<JsonNode> preview(@RequestBody @Valid Preview request) {
+        owner();
+        var args = new ArrayList<String>();
+        for (var number : request.numbers()) {
+            args.add(number.set());
+            args.add(number.number());
+        }
+        String pairs = String.join(",", Collections.nCopies(request.numbers().size(), "(?,?)"));
+        return db.query("SELECT metadata FROM card_printing WHERE (set_code, collector_number) IN (" + pairs + ")",
+                (rs, i) -> json.readTree(rs.getString(1)), args.toArray());
+    }
+
+    @PostMapping("/import")
+    @Transactional
+    public void importCards(@RequestBody @Valid Batch batch) {
+        long userId = owner();
+        for (var entry : batch.entries()) insert(userId, entry);
+    }
+
     record ExportRow(String scryfallId, String name, String setCode, String collectorNumber,
                      String language, String finish, String grade, String location, int quantity) {}
 
@@ -160,13 +184,17 @@ public class CardController {
     @PostMapping
     @Transactional
     public Receipt add(@RequestBody @Valid Entry entry) {
+        return insert(owner(), entry);
+    }
+
+    private Receipt insert(long userId, Entry entry) {
         checkFinish(entry);
         var receipt = db.queryForObject("""
                 INSERT INTO card_inventory(user_id, printing_id, quantity, finish, grade, location)
                 VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE quantity=quantity+VALUES(quantity), version=version+1
                 RETURNING id, version, quantity, location
                 """, (rs, i) -> new Receipt(rs.getLong(1), rs.getLong(2), rs.getInt(3), rs.getString(4)),
-                owner(), entry.printing().toString(), entry.quantity(), entry.finish(), entry.grade(), entry.location().strip());
+                userId, entry.printing().toString(), entry.quantity(), entry.finish(), entry.grade(), entry.location().strip());
         // Keep every merged stack editable and restorable under the same limit as an individual entry.
         if (receipt.quantity() > 1_000_000) {
             throw new APIException("Quantity exceeds the per-entry limit", HttpStatus.BAD_REQUEST);

@@ -84,6 +84,17 @@ class CardInventoryTest {
         api.createLibrary();
         api.createLibrary();
         assertTrue(api.hasLibrary());
+        var matches = api.preview(new CardController.Preview(java.util.List.of(
+                new CardController.CardNumber("tst", "001a"), new CardController.CardNumber("tst", "001"))));
+        assertEquals(1, matches.size());
+        assertEquals(ID.toString(), matches.getFirst().path("id").asString());
+        var invalid = new CardController.Entry(ID, 1, "etched", "LP", "");
+        assertThrows(APIException.class, () -> api.importCards(new CardController.Batch(java.util.List.of(add, invalid))));
+        assertTrue(api.export().isEmpty());
+        api.importCards(new CardController.Batch(java.util.List.of(add, add)));
+        var imported = api.inventory("", 0, "name").items().getFirst();
+        assertEquals(4, imported.quantity());
+        api.remove(imported.id(), imported.version());
         var first = api.add(add);
         var second = api.add(add);
         assertEquals(4, second.quantity());

@@ -3,12 +3,15 @@
     <div>
       <small>PRIVATE COLLECTION</small>
       <h1>Magic: The Gathering</h1>
-      @if (!adding) { <span>{{inventory().copies}} cards · {{inventory().stacks}} inventory entries{{filter ? ' matching filter' : ''}}</span> }
+      @if (!adding && !importing) { <span>{{inventory().copies}} cards · {{inventory().stacks}} inventory entries{{filter ? ' matching filter' : ''}}</span> }
     </div>
-    @if (adding || selected()) {
+    @if (adding || importing || selected()) {
       <button [disabled]="busy()" (click)="close()">Back to collection</button>
     } @else {
-      <button class="primary" [disabled]="busy() || !catalog()?.count" (click)="reset(true)">+ Add Physical Card</button>
+      <div class="bar">
+        <button [disabled]="busy() || !catalog()?.count" (click)="reset(false); importing = true">Bulk import</button>
+        <button class="primary" [disabled]="busy() || !catalog()?.count" (click)="reset(true)">+ Add Physical Card</button>
+      </div>
     }
   </header>
   @if (error()) { <p role="alert">{{error()}}</p> }
@@ -21,7 +24,7 @@
         @else { An administrator needs to download the shared Scryfall catalog before anyone can add cards. }
       </section>
     }
-    @if (user()?.permissions?.admin && !adding && !selected()) {
+    @if (user()?.permissions?.admin && !adding && !importing && !selected()) {
       <div class="bar">
         <button (click)="status(true)" [disabled]="state.running">{{state.count ? 'Update' : 'Download'}} Scryfall catalog</button>
         @if (state.count) { <small>{{state.count}} printings · Updated {{state.lastSync}}</small> }
@@ -38,7 +41,7 @@
       </div>
       <div>
         <h2>{{card.name}}</h2>
-        <p>{{card.set_name}} · {{card.set}} #{{card.collector_number}} · {{card.lang}} · {{card.rarity}}</p>
+        <p>{{card.set_name}} · {{card.set.toUpperCase()}} #{{card.collector_number}} · {{card.lang}} · {{card.rarity}}</p>
         @for (face of card.card_faces ?? [card]; track $index) {
           <strong>{{face.type_line}} {{face.mana_cost}}</strong>
           <p class="rules">{{face.oracle_text}}</p>
@@ -69,6 +72,48 @@
         </form>
       </div>
     </section>
+  } @else if (importing) {
+    <h2>Bulk import</h2>
+    <p>Paste up to 500 set and collector number pairs. Separate them with spaces, commas or new lines. Repeat a pair to add another copy.</p>
+    <label>Cards
+      <textarea rows="5" placeholder="SOS 51 SOS 52" [disabled]="busy()" [(ngModel)]="batchText"
+                (ngModelChange)="preview = []; error.set('')"></textarea>
+    </label>
+    <div class="bar">
+      <button [disabled]="busy() || !batchText.trim()" (click)="previewBatch()">Preview cards</button>
+    </div>
+    @if (preview.length) {
+      <div class="fields">
+        <label>Condition for all cards<select [(ngModel)]="grade" [disabled]="busy()">
+          @for (g of ['Unknown','NM','LP','MP','HP','DMG']; track g) { <option>{{g}}</option> }
+        </select></label>
+        <label>Location for all cards<input maxlength="160" placeholder="Box 01 / Row 1" [(ngModel)]="location" [disabled]="busy()"></label>
+      </div>
+      <div class="bar">
+        <button class="primary" [disabled]="busy() || !readyToImport" (click)="importBatch()">Import {{batchCount}} {{batchCount === 1 ? 'card' : 'cards'}}</button>
+        @if (!readyToImport) { <span role="alert">Resolve unmatched cards or choose a printing before importing.</span> }
+      </div>
+      @for (row of preview; track row.code) {
+        <section class="bar batch-row">
+          <strong>{{row.quantity}} × {{row.code.toUpperCase()}}</strong>
+          @if (!row.matches.length) {
+            <span>No match. Check the code and number above, then preview again.</span>
+          } @else if (row.matches.length > 1) {
+            <select [attr.aria-label]="'Printing for ' + row.code" [disabled]="busy()" [ngModel]="row.card" (ngModelChange)="pickPrinting(row, $event)">
+              <option [ngValue]="undefined">Choose printing</option>
+              @for (match of row.matches; track match.id) { <option [ngValue]="match">{{match.name}} · {{match.lang}}</option> }
+            </select>
+          }
+          @if (row.card; as card) {
+            @if (image(card); as url) { <img loading="lazy" [src]="url" [alt]="card.name"> }
+            <div><strong>{{card.name}}</strong><br>{{card.set_name}} · {{card.lang}}</div>
+            <select [attr.aria-label]="'Finish for ' + row.code" [(ngModel)]="row.finish" [disabled]="busy()">
+              @for (finish of card.finishes; track finish) { <option>{{finish}}</option> }
+            </select>
+          }
+        </section>
+      }
+    }
   } @else if (adding) {
     <form class="bar" (ngSubmit)="search()">
       <input class="set-code" name="setCode" placeholder="Set (optional)" aria-label="Keep set code for rapid entry" maxlength="24"
@@ -78,7 +123,7 @@
     </form>
     @if (lastAdd(); as last) {
       <section class="bar">
-        <strong>Last added</strong> {{last.added}} × {{last.entry.card.name}} · {{last.entry.card.set}} #{{last.entry.card.collector_number}}
+        <strong>Last added</strong> {{last.added}} × {{last.entry.card.name}} · {{last.entry.card.set_name}} · {{last.entry.card.set.toUpperCase()}} #{{last.entry.card.collector_number}}
         · {{last.entry.finish}} · {{last.entry.grade}} · {{last.entry.location || 'Unassigned'}}
         <button [disabled]="busy()" (click)="undo()">Undo last addition</button>
       </section>
@@ -89,7 +134,7 @@
           <button class="tile" (click)="choose(card)" [disabled]="busy()">
             @if (image(card); as url) { <img loading="lazy" [src]="url" [alt]="card.name"> }
             <strong>{{card.name}}</strong>
-            <span>{{card.set_name}} · {{card.set}} #{{card.collector_number}} · {{card.lang}}</span>
+            <span>{{card.set_name}} · {{card.set.toUpperCase()}} #{{card.collector_number}} · {{card.lang}}</span>
           </button>
         } @empty { <p>No matching printings.</p> }
       </div>
@@ -118,7 +163,7 @@
         <button class="tile" (click)="choose(item.card,item)" [disabled]="busy()">
           @if (image(item.card); as url) { <img loading="lazy" [src]="url" [alt]="item.card.name"> }
           <strong>{{item.quantity}} × {{item.card.name}}</strong>
-          <span>{{item.card.set}} #{{item.card.collector_number}} · {{item.card.lang}}</span>
+          <span>{{item.card.set_name}}<br>{{item.card.set.toUpperCase()}} #{{item.card.collector_number}} · {{item.card.lang}}</span>
           <span>{{item.finish}} · {{item.grade}}</span>
           <span>{{item.location || 'Unassigned'}}</span>
         </button>

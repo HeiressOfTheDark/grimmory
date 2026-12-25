@@ -27,6 +27,14 @@ interface Printing extends Face {
   scryfall_uri: string;
 }
 
+interface ImportRow {
+  code: string;
+  quantity: number;
+  matches: Printing[];
+  card?: Printing;
+  finish: string;
+}
+
 interface Entry {
   id: number;
   version: number;
@@ -85,6 +93,10 @@ export class CardsComponent {
   readonly error = signal('');
   editing?: Entry;
   adding = false;
+  importing = false;
+  batchText = '';
+  preview: ImportRow[] = [];
+  batchCount = 0;
   list = false;
   back = false;
   query = '';
@@ -216,7 +228,62 @@ export class CardsComponent {
     this.selected.set(card);
   }
 
+  previewBatch() {
+    return this.run(async () => {
+      this.preview = [];
+      const tokens = this.batchText.split(/[\s,;]+/).filter(Boolean);
+      if (!tokens.length || tokens.length % 2 || tokens.length > 1000) {
+        this.error.set('Enter 1-500 set and number pairs, for example SOS 51 SOS 52.');
+        return;
+      }
+      const counts = new Map<string, number>();
+      for (let i = 0; i < tokens.length; i += 2) {
+        const code = tokens[i].toLowerCase() + ' ' + tokens[i + 1].toLowerCase();
+        counts.set(code, (counts.get(code) ?? 0) + 1);
+      }
+      const numbers = Array.from(counts.keys(), code => {
+        const [set, number] = code.split(' ');
+        return {set, number};
+      });
+      const cards = await firstValueFrom(this.http.post<Printing[]>(this.url + '/import/preview', {numbers}));
+      this.batchCount = tokens.length / 2;
+      this.preview = Array.from(counts, ([code, quantity]) => {
+        const matches = cards.filter(c => (c.set + ' ' + c.collector_number).toLowerCase() === code);
+        const row: ImportRow = {code, quantity, matches, finish: ''};
+        if (matches.length === 1) this.pickPrinting(row, matches[0]);
+        return row;
+      });
+    });
+  }
+
+  pickPrinting(row: ImportRow, card?: Printing) {
+    row.card = card;
+    row.finish = card?.finishes.includes('nonfoil') ? 'nonfoil' : card?.finishes[0] ?? '';
+  }
+
+  get readyToImport() {
+    return this.preview.length > 0 && this.preview.every(row => row.card && row.finish);
+  }
+
+  importBatch() {
+    if (!this.readyToImport) return;
+    return this.run(async () => {
+      const entries = this.preview.map(row => ({
+        printing: row.card!.id, quantity: row.quantity, finish: row.finish, grade: this.grade, location: this.location,
+      }));
+      await firstValueFrom(this.http.post(this.url + '/import', {entries}));
+      this.close();
+      this.filter = '';
+      this.sort = 'recent';
+      this.message.set('Imported ' + this.batchCount + (this.batchCount === 1 ? ' card.' : ' cards.'));
+      await this.refresh(0);
+    });
+  }
+
   reset(adding: boolean) {
+    this.importing = false;
+    this.preview = [];
+    this.batchText = '';
     this.adding = adding;
     this.editing = undefined;
     this.selected.set(null);
@@ -279,7 +346,7 @@ export class CardsComponent {
         this.dirty = false;
         this.close();
       }
-      this.message.set((entry ? 'Updated ' : 'Added ') + body.quantity + ' × ' + card.name + ' · ' + card.set + ' #' + card.collector_number);
+      this.message.set((entry ? 'Updated ' : 'Added ') + body.quantity + ' × ' + card.name + ' · ' + card.set_name + ' · ' + card.set.toUpperCase() + ' #' + card.collector_number);
       if (!again) await this.refresh(entry ? this.page : 0);
     });
   }

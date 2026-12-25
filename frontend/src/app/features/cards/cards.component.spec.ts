@@ -7,6 +7,50 @@ import {UserService} from '../settings/user-management/user.service';
 import {CardsComponent} from './cards.component';
 
 describe('personal card collection', () => {
+  it('previews exact pairs, blocks missing cards and merges repeated copies', async () => {
+    TestBed.configureTestingModule({providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    const component = fixture.componentInstance;
+    const empty = {items: [], stacks: 0, copies: 0};
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
+    http.expectOne(r => r.url.endsWith('/cards')).flush(empty);
+    await fixture.whenStable();
+    component.importing = true;
+    component.batchText = 'sos 51 SOS 52,\nsos 51';
+    const card = {id: 'a', set: 'sos', set_name: 'Secrets of Strixhaven', name: 'Example',
+      collector_number: '51', finishes: ['foil', 'nonfoil']};
+    const first = component.previewBatch();
+    const preview = http.expectOne(r => r.url.endsWith('/import/preview'));
+    expect(preview.request.body.numbers).toEqual([{set: 'sos', number: '51'}, {set: 'sos', number: '52'}]);
+    preview.flush([card]);
+    await first;
+    expect(component.readyToImport).toBe(false);
+    component.importBatch();
+    http.verify();
+    const next = component.previewBatch();
+    http.expectOne(r => r.url.endsWith('/import/preview')).flush([card,
+      {...card, id: 'b', collector_number: '52', finishes: ['foil']}]);
+    await next;
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Secrets of Strixhaven');
+    const saving = component.importBatch();
+    const request = http.expectOne(r => r.url.endsWith('/import'));
+    expect(request.request.body.entries).toEqual([
+      {printing: 'a', quantity: 2, finish: 'nonfoil', location: '', grade: 'Unknown'},
+      {printing: 'b', quantity: 1, finish: 'foil', location: '', grade: 'Unknown'},
+    ]);
+    request.flush(null);
+    await Promise.resolve();
+    http.expectOne(r => r.url.endsWith('/cards')).flush(empty);
+    await saving;
+    expect(component.message()).toBe('Imported 3 cards.');
+    http.verify();
+  });
+
   it('selects a unique printing and keeps the box for the next card', async () => {
     TestBed.configureTestingModule({
       providers: [
