@@ -1,9 +1,22 @@
-import {afterNextRender, Injector, Component, DestroyRef, ElementRef, inject, signal, viewChild} from '@angular/core';
+import {afterNextRender, computed, Injector, Component, DestroyRef, ElementRef, inject, signal, viewChild} from '@angular/core';
 import {HttpClient, HttpErrorResponse} from '@angular/common/http';
 import {FormsModule} from '@angular/forms';
 import {firstValueFrom} from 'rxjs';
 import {API_CONFIG} from '../../core/config/api-config';
 import {UserService} from '../settings/user-management/user.service';
+
+import {AppPageHeaderComponent} from '../../shared/layout/page-header/app.page-header.component';
+import {BrowseSearchInputComponent} from '../../shared/browse/search-input/search-input.component';
+import {BrowseCardSizeMenuItemsComponent} from '../../shared/browse/card-size-menu-items.component';
+import {AppMenuComponent} from '../../shared/ui/menu/app-menu.component';
+import {AppMenuItemComponent} from '../../shared/ui/menu/app-menu-item.component';
+import {AppMenuTriggerDirective, AppContextMenuDirective} from '../../shared/ui/menu/app-menu-trigger.directive';
+import {LucideFunnel, LucideGrid2x2, LucideTable, LucideArrowUp, LucideArrowDown, LucideEllipsis, LucidePlus, LucideChevronDown} from '@lucide/angular';
+import {BrowseFilterSectionComponent} from '../../shared/browse/filter-rail/filter-section.component';
+import type {BrowseFacetState, BrowseFilterGroup, BrowseFilterToggle} from '../../shared/browse/facets';
+
+const filterKeys = ['set', 'rarity', 'type', 'artist', 'language', 'finish', 'condition', 'location'];
+type Counts = Record<string, Record<string, number>>;
 
 interface Face {
   name: string;
@@ -22,6 +35,7 @@ interface Printing extends Face {
   collector_number: string;
   lang: string;
   rarity: string;
+  released_at?: string;
   finishes: string[];
   card_faces?: Face[];
   scryfall_uri: string;
@@ -67,12 +81,17 @@ interface Inventory {
 
 @Component({
   selector: 'app-cards',
-  imports: [FormsModule],
+  imports: [FormsModule, BrowseFilterSectionComponent, AppPageHeaderComponent, BrowseSearchInputComponent,
+    BrowseCardSizeMenuItemsComponent, AppMenuComponent, AppMenuItemComponent, AppMenuTriggerDirective,
+    AppContextMenuDirective, LucideFunnel, LucideGrid2x2, LucideTable, LucideArrowUp, LucideArrowDown,
+    LucideEllipsis, LucidePlus, LucideChevronDown],
   templateUrl: './cards.component.html',
   styleUrl: './cards.component.scss',
 })
 export class CardsComponent {
   private readonly http = inject(HttpClient);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private collectionScroll = 0;
   private readonly url = API_CONFIG.BASE_URL + '/api/v1/cards';
   private readonly destroy = inject(DestroyRef);
   private readonly searchBox = viewChild<ElementRef<HTMLInputElement>>('searchBox');
@@ -98,9 +117,98 @@ export class CardsComponent {
   preview: ImportRow[] = [];
   batchCount = 0;
   list = false;
+  cardWidth = 180;
+  showMetadata = false;
+  descending = false;
+  readonly owned = signal<Entry[]>([]);
+  readonly marked = new Set<number>();
+  bulkGrade = '';
+  bulkLocation = '';
+  moveCards = false;
+  private searchTimer?: ReturnType<typeof setTimeout>;
+  private pendingSearch = false;
+
+  searchCollection(text: string, immediate = false) {
+    this.filter = text;
+    clearTimeout(this.searchTimer);
+    const submit = () => {
+      if (this.busy()) this.pendingSearch = true;
+      else void this.load();
+    };
+    if (immediate) submit();
+    else this.searchTimer = setTimeout(submit, 300);
+  }
+
+  setSort(sort: string) {
+    this.sort = sort;
+    this.descending = sort === 'recent' || sort === 'quantity';
+    return this.load();
+  }
+
+  menuEntry?: Entry;
+
+  selectPage() {
+    for (const item of this.inventory().items) this.marked.add(item.id);
+  }
+
+  toggleMark(id: number) {
+    if (this.marked.has(id)) this.marked.delete(id);
+    else this.marked.add(id);
+    if (!this.marked.size) this.clearSelection();
+  }
+
+  clearSelection() {
+    this.marked.clear();
+    this.bulkGrade = '';
+    this.bulkLocation = '';
+    this.moveCards = false;
+  }
+
+  updateSelection() {
+    const targets = this.inventory().items.filter(item => this.marked.has(item.id)).map(({id, version}) => ({id, version}));
+    if (!targets.length || (!this.bulkGrade && !this.moveCards)) return;
+    return this.run(async () => {
+      await firstValueFrom(this.http.put(this.url + '/bulk', {
+        targets, grade: this.bulkGrade || null, location: this.moveCards ? this.bulkLocation : null,
+      }));
+      this.dirty = true;
+      this.message.set('Updated ' + targets.length + ' entries.');
+      await this.refresh(0);
+    });
+  }
+
+  browseMetadata(key: string, value: string) {
+    this.collectionScroll = 0;
+    this.close();
+    this.filter = '';
+    this.picks.set(new Map([[key, new Map([[value, 'included' as const]])]]));
+    this.filtersOpen = true;
+    this.dirty = true;
+    return this.load();
+  }
+
+  private async loadOwned(entry: Entry) {
+    try {
+      const rows = await firstValueFrom(this.http.get<Entry[]>(this.url + '/owned/' + entry.card.id));
+      if (this.editing === entry) this.owned.set(rows.filter(row => row.id !== entry.id));
+    } catch {
+      if (this.editing === entry) this.error.set('Could not load other owned printings.');
+    }
+  }
+
   back = false;
   query = '';
   filter = '';
+  filtersOpen = false;
+  private readonly counts = signal<Counts>({});
+  private readonly picks = signal(new Map<string, Map<string, BrowseFacetState>>());
+  readonly filterCount = computed(() => Array.from(this.picks().values()).reduce((n, values) => n + values.size, 0));
+  readonly groups = computed<BrowseFilterGroup[]>(() => filterKeys.map(key => ({
+    key, labelKey: 'cardFilters.' + key, multiValued: false, picks: this.picks(),
+    values: Object.entries(this.counts()[key] ?? {}).map(([value, count]) => ({
+      facetKey: key, value, count, label: key === 'language' ? value.toUpperCase() : value || 'Unassigned',
+    })),
+  })));
   sort = 'name';
   page = 0;
   resultPage = 0;
@@ -110,7 +218,7 @@ export class CardsComponent {
   location = '';
 
   constructor() {
-    this.destroy.onDestroy(() => clearTimeout(this.timer));
+    this.destroy.onDestroy(() => { clearTimeout(this.timer); clearTimeout(this.searchTimer); });
     void this.status();
     void this.load();
   }
@@ -141,13 +249,57 @@ export class CardsComponent {
         : 'Request failed. Check your collection before retrying.');
     } finally {
       this.busy.set(false);
+      if (this.pendingSearch && !this.destroy.destroyed) {
+        this.pendingSearch = false;
+        void this.load();
+      }
     }
   }
 
-  private async refresh(page: number) {
-    const data = await firstValueFrom(this.http.get<Inventory>(this.url, {params: {q: this.filter, sort: this.sort, page}}));
+  private async fetchCounts() {
+    this.counts.set(await firstValueFrom(this.http.get<Counts>(this.url + '/facets')));
+  }
+
+  toggleFilters() {
+    this.filtersOpen = !this.filtersOpen;
+    if (this.filtersOpen) void this.run(() => this.fetchCounts());
+  }
+
+  changeFilter({key, value, state}: BrowseFilterToggle) {
+    if (this.busy()) return;
+    const picks = new Map(this.picks());
+    const values = new Map(picks.get(key));
+    if (state) values.set(value, state);
+    else values.delete(value);
+    picks.set(key, values);
+    this.picks.set(picks);
+    return this.load();
+  }
+
+  clearFilters() {
+    this.picks.set(new Map());
+    this.filter = '';
+    return this.load();
+  }
+
+  private async refresh(page: number): Promise<void> {
+    const params: Record<string, string | number | string[]> = {q: this.filter, sort: this.sort, direction: this.descending ? 'desc' : 'asc', page};
+    for (const [key, values] of this.picks()) {
+      for (const state of ['included', 'excluded']) {
+        const selected = Array.from(values).filter(([, pick]) => pick === state).map(([value]) => value);
+        if (selected.length) params[(state === 'included' ? 'include.' : 'exclude.') + key] = selected;
+      }
+    }
+    const data = await firstValueFrom(this.http.get<Inventory>(this.url, {params}));
+    if (!data.items.length && page > 0) {
+      await this.refresh(0);
+      return;
+    }
+    this.clearSelection();
+    this.menuEntry = undefined;
     this.inventory.set(data);
     this.page = page;
+    if (this.filtersOpen && this.dirty) await this.fetchCounts();
     this.dirty = false;
   }
 
@@ -178,7 +330,9 @@ export class CardsComponent {
         return;
       }
       this.message.set('Restored ' + rows.length + ' entries.');
+      this.picks.set(new Map());
       this.filter = '';
+      this.dirty = true;
       await this.refresh(0);
     });
   }
@@ -214,7 +368,12 @@ export class CardsComponent {
   }
 
   choose(card: Printing, entry?: Entry) {
+    clearTimeout(this.searchTimer);
+    if (entry && !this.editing) this.collectionScroll = this.host.nativeElement.scrollTop;
+    this.host.nativeElement.scrollTop = 0;
     this.editing = entry;
+    this.owned.set([]);
+    if (entry) void this.loadOwned(entry);
     this.back = false;
     this.quantity = entry?.quantity ?? 1;
     this.grade = entry?.grade ?? this.grade;
@@ -273,8 +432,11 @@ export class CardsComponent {
       }));
       await firstValueFrom(this.http.post(this.url + '/import', {entries}));
       this.close();
+      this.picks.set(new Map());
       this.filter = '';
+      this.dirty = true;
       this.sort = 'recent';
+      this.descending = true;
       this.message.set('Imported ' + this.batchCount + (this.batchCount === 1 ? ' card.' : ' cards.'));
       await this.refresh(0);
     });
@@ -284,6 +446,7 @@ export class CardsComponent {
     this.importing = false;
     this.preview = [];
     this.batchText = '';
+    clearTimeout(this.searchTimer);
     this.adding = adding;
     this.editing = undefined;
     this.selected.set(null);
@@ -295,6 +458,9 @@ export class CardsComponent {
   }
 
   close() {
+    if (this.editing) {
+      afterNextRender(() => { this.host.nativeElement.scrollTop = this.collectionScroll; }, {injector: this.injector});
+    }
     this.reset(false);
     this.lastAdd.set(null);
     this.setCode = '';
@@ -343,8 +509,8 @@ export class CardsComponent {
         this.dirty = true;
         this.reset(true);
       } else {
-        this.dirty = false;
         this.close();
+        this.dirty = true;
       }
       this.message.set((entry ? 'Updated ' : 'Added ') + body.quantity + ' × ' + card.name + ' · ' + card.set_name + ' · ' + card.set.toUpperCase() + ' #' + card.collector_number);
       if (!again) await this.refresh(entry ? this.page : 0);
@@ -356,6 +522,7 @@ export class CardsComponent {
     return this.run(async () => {
       await firstValueFrom(this.http.delete(this.url + '/' + entry.id, {params: {version: entry.version}}));
       this.close();
+      this.dirty = true;
       await this.refresh(0);
     });
   }

@@ -4,11 +4,82 @@ import {HttpTestingController, provideHttpClientTesting} from '@angular/common/h
 import {TestBed} from '@angular/core/testing';
 import {describe, expect, it} from 'vitest';
 import {UserService} from '../settings/user-management/user.service';
+import {getTranslocoModule} from '../../core/testing/transloco-testing';
 import {CardsComponent} from './cards.component';
 
 describe('personal card collection', () => {
+  it('switches views, edits selected rows and follows a detail chip back to the collection', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    const root: HTMLElement = fixture.nativeElement;
+    const component = fixture.componentInstance;
+    const card = {id: 'a', name: 'Example', set: 'sos', set_name: 'Secrets of Strixhaven', collector_number: '51',
+      lang: 'en', rarity: 'rare', artist: 'Artist', type_line: 'Creature', finishes: ['foil'], released_at: '2026-04-24'};
+    const entry = {id: 1, version: 2, quantity: 3, finish: 'foil', grade: 'NM', location: 'Box', card};
+    const page = {items: [entry], stacks: 1, copies: 3};
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
+    http.expectOne(r => r.url.endsWith('/cards')).flush(page);
+    await fixture.whenStable();
+    expect(root.querySelector('.finish')?.textContent).toContain('foil');
+    root.querySelector<HTMLButtonElement>('[aria-label="Collection view"] button:last-child')!.click();
+    await fixture.whenStable();
+    root.querySelector<HTMLInputElement>('tbody input')!.click();
+    component.bulkGrade = 'LP';
+    const update = component.updateSelection();
+    const put = http.expectOne(r => r.url.endsWith('/bulk'));
+    expect(put.request.body).toEqual({targets: [{id: 1, version: 2}], grade: 'LP', location: null});
+    put.flush(null);
+    await Promise.resolve();
+    http.expectOne(r => r.url.endsWith('/cards')).flush(page);
+    await update;
+    await fixture.whenStable();
+    root.querySelector<HTMLButtonElement>('.row-title')!.click();
+    http.expectOne(r => r.url.endsWith('/owned/a')).flush([entry, {...entry, id: 2, location: 'Binder'}]);
+    await fixture.whenStable();
+    expect(root.querySelector('.owned')?.textContent).toContain('Binder');
+    expect(root.textContent).toContain('2026-04-24');
+    root.querySelector<HTMLButtonElement>('.chips button')!.click();
+    http.expectOne(r => r.params.get('include.set') === card.set_name).flush(page);
+    await Promise.resolve();
+    http.expectOne(r => r.url.endsWith('/facets')).flush({set: {[card.set_name]: 3}});
+    await fixture.whenStable();
+    expect(root.querySelector('table')).toBeTruthy();
+    http.verify();
+  });
+
+  it('opens the book filter panel and applies a set across the collection', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    const empty = {items: [], stacks: 0, copies: 0};
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
+    http.expectOne(r => r.url.endsWith('/cards')).flush(empty);
+    await fixture.whenStable();
+    const root: HTMLElement = fixture.nativeElement;
+    root.querySelector<HTMLButtonElement>('.filter-toggle')!.click();
+    http.expectOne(r => r.url.endsWith('/facets')).flush({set: {'Secrets of Strixhaven': 2}});
+    await fixture.whenStable();
+    expect(root.querySelector('aside')?.textContent).toContain('Secrets of Strixhaven');
+    root.querySelector<HTMLElement>('[title="Secrets of Strixhaven"]')!.click();
+    http.expectOne(r => r.params.get('include.set') === 'Secrets of Strixhaven').flush(empty);
+    await fixture.whenStable();
+    expect(root.textContent).toContain('No matching entries');
+    expect(root.textContent).not.toContain('Restore JSON');
+    fixture.componentInstance.clearFilters();
+    http.expectOne(r => r.url.endsWith('/cards') && !r.params.has('include.set')).flush(empty);
+    await fixture.whenStable();
+    http.verify();
+  });
+
   it('previews exact pairs, blocks missing cards and merges repeated copies', async () => {
-    TestBed.configureTestingModule({providers: [
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
       provideHttpClient(), provideHttpClientTesting(),
       {provide: UserService, useValue: {currentUser: signal(null)}},
     ]});
@@ -53,6 +124,7 @@ describe('personal card collection', () => {
 
   it('selects a unique printing and keeps the box for the next card', async () => {
     TestBed.configureTestingModule({
+      imports: [getTranslocoModule()],
       providers: [
         provideHttpClient(), provideHttpClientTesting(),
         {provide: UserService, useValue: {currentUser: signal({permissions: {admin: false}})}},

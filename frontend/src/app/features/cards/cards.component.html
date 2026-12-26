@@ -1,19 +1,58 @@
 <main>
-  <header>
-    <div>
-      <small>PRIVATE COLLECTION</small>
-      <h1>Magic: The Gathering</h1>
-      @if (!adding && !importing) { <span>{{inventory().copies}} cards · {{inventory().stacks}} inventory entries{{filter ? ' matching filter' : ''}}</span> }
-    </div>
-    @if (adding || importing || selected()) {
-      <button [disabled]="busy()" (click)="close()">Back to collection</button>
-    } @else {
-      <div class="bar">
-        <button [disabled]="busy() || !catalog()?.count" (click)="reset(false); importing = true">Bulk import</button>
-        <button class="primary" [disabled]="busy() || !catalog()?.count" (click)="reset(true)">+ Add Physical Card</button>
+  @if (adding || importing || selected()) {
+    <header>
+      <button [disabled]="busy()" (click)="close()">&larr; Magic: The Gathering</button>
+    </header>
+  } @else {
+    <app-page-header [pageHeader]="{title: 'Magic: The Gathering', count: inventory().copies + ' cards'}">
+      <div class="tools">
+        <app-browse-search-input [value]="filter" placeholder="Search collection" ariaLabel="Search collection"
+          clearLabel="Clear search" (valueChange)="searchCollection($event)" (entered)="searchCollection(filter,true)"
+          (cleared)="searchCollection('',true)" />
+        <div class="segment" role="group" aria-label="Collection view">
+          <button [attr.aria-pressed]="!list" (click)="list = false"><svg lucideGrid2x2></svg>Grid</button>
+          <button [attr.aria-pressed]="list" (click)="list = true"><svg lucideTable></svg>Table</button>
+        </div>
+        <div class="segment">
+          <select aria-label="Sort by" [ngModel]="sort" (ngModelChange)="setSort($event)" [disabled]="busy()">
+            <option value="name">Name</option><option value="recent">Date added</option>
+            <option value="set">Set</option><option value="quantity">Quantity</option><option value="location">Location</option>
+          </select>
+          <button [attr.aria-label]="descending ? 'Sort ascending' : 'Sort descending'" [disabled]="busy()" (click)="descending = !descending; load()">
+            @if (descending) { <svg lucideArrowDown></svg> } @else { <svg lucideArrowUp></svg> }
+          </button>
+        </div>
+        <button class="filter-toggle" [attr.aria-expanded]="filtersOpen" [disabled]="busy()" (click)="toggleFilters()">
+          <svg lucideFunnel></svg>Filter @if (filterCount()) { ({{filterCount()}}) }
+        </button>
+        <button class="primary" [appMenuTriggerFor]="addMenu" [disabled]="busy() || !catalog()?.count"><svg lucidePlus></svg>Add<svg lucideChevronDown></svg></button>
+        <button class="more" aria-label="Collection options" [appMenuTriggerFor]="options" [disabled]="busy()"><svg lucideEllipsis></svg></button>
       </div>
-    }
-  </header>
+    </app-page-header>
+    <app-menu #addMenu ariaLabel="Add cards">
+      <app-menu-item value="single" (selected)="reset(true)">Add physical card</app-menu-item>
+      <app-menu-item value="import" (selected)="reset(false); importing = true">Bulk import</app-menu-item>
+    </app-menu>
+    <input #backup hidden type="file" accept=".json,application/json"
+      (change)="backup.files?.[0] && restoreInventory(backup.files![0]); backup.value = ''">
+    <app-menu #options ariaLabel="Collection options">
+      @if (!list) {
+        <app-browse-card-size-menu-items [smallerDisabled]="cardWidth <= 120" [largerDisabled]="cardWidth >= 300"
+          (sizeChange)="cardWidth = cardWidth + ($event === 'larger' ? 30 : -30)" />
+        <app-menu-item value="metadata" (selected)="showMetadata = !showMetadata">{{showMetadata ? 'Hide' : 'Show'}} condition and location</app-menu-item>
+      }
+      <app-menu-item value="export" (selected)="exportInventory()">Export all JSON</app-menu-item>
+      @if (catalog()?.count && !filter && !filterCount() && !inventory().stacks) {
+        <app-menu-item value="restore" (selected)="backup.click()">Restore JSON</app-menu-item>
+      }
+      @if (user()?.permissions?.admin) {
+        <app-menu-item value="sync" [disabled]="!!catalog()?.running" (selected)="status(true)">{{catalog()?.count ? 'Update' : 'Download'}} Scryfall catalog</app-menu-item>
+      }
+      @if (catalog(); as state) {
+        <div class="catalog-info">{{state.count}} printings<br>{{state.lastSync}}</div>
+      }
+    </app-menu>
+  }
   @if (error()) { <p role="alert">{{error()}}</p> }
   @if (message()) { <p role="status">{{message()}}</p> }
   @if (catalog(); as state) {
@@ -24,11 +63,8 @@
         @else { An administrator needs to download the shared Scryfall catalog before anyone can add cards. }
       </section>
     }
-    @if (user()?.permissions?.admin && !adding && !importing && !selected()) {
-      <div class="bar">
-        <button (click)="status(true)" [disabled]="state.running">{{state.count ? 'Update' : 'Download'}} Scryfall catalog</button>
-        @if (state.count) { <small>{{state.count}} printings · Updated {{state.lastSync}}</small> }
-      </div>
+    @if (!state.count && user()?.permissions?.admin && !state.running) {
+      <button (click)="status(true)">Download Scryfall catalog</button>
     }
   }
   @if (selected(); as card) {
@@ -40,15 +76,27 @@
         }
       </div>
       <div>
-        <h2>{{card.name}}</h2>
-        <p>{{card.set_name}} · {{card.set.toUpperCase()}} #{{card.collector_number}} · {{card.lang}} · {{card.rarity}}</p>
+        <div class="title-row"><h2>{{card.name}}</h2><strong>{{card.mana_cost}}</strong></div>
+        <p class="muted">{{card.set.toUpperCase()}} #{{card.collector_number}} &middot; {{card.lang.toUpperCase()}} @if (card.released_at) { &middot; Released {{card.released_at}} }</p>
+        @if (editing) {
+          <div class="chips">
+            <button (click)="browseMetadata('set',card.set_name)">{{card.set_name}}</button>
+            <button (click)="browseMetadata('rarity',card.rarity)">{{card.rarity}}</button>
+            @if (card.type_line) { <button (click)="browseMetadata('type',card.type_line)">{{card.type_line}}</button> }
+            @if (card.artist) { <button (click)="browseMetadata('artist',card.artist)">{{card.artist}}</button> }
+          </div>
+        } @else { <p>{{card.set_name}} &middot; {{card.rarity}}</p> }
         @for (face of card.card_faces ?? [card]; track $index) {
-          <strong>{{face.type_line}} {{face.mana_cost}}</strong>
-          <p class="rules">{{face.oracle_text}}</p>
-          @if (face.flavor_text) { <p><em>{{face.flavor_text}}</em></p> }
-          <small>{{face.artist}}</small>
+          <div class="oracle">
+            @if (card.card_faces) { <strong>{{face.name}} {{face.mana_cost}}</strong> }
+            @if (!editing || card.card_faces) { <div>{{face.type_line}}</div> }
+            <p class="rules">{{face.oracle_text}}</p>
+            @if (face.flavor_text) { <p class="muted"><em>{{face.flavor_text}}</em></p> }
+            @if (face.artist) { <span class="muted">Illustrated by {{face.artist}}</span> }
+          </div>
         }
-        <p><a [href]="card.scryfall_uri" target="_blank" rel="noopener noreferrer">View on Scryfall ↗</a></p>
+        <p><a [href]="card.scryfall_uri" target="_blank" rel="noopener noreferrer">View on Scryfall &nearr;</a></p>
+        <h3>{{editing ? 'Your entry' : 'Add to collection'}}</h3>
         <form #details="ngForm" (ngSubmit)="details.valid && save(card, adding)">
           <div class="fields">
             <label>Quantity<input #quantityBox name="quantity" type="number" min="1" max="1000000" required pattern="[1-9][0-9]*" [(ngModel)]="quantity"></label>
@@ -70,6 +118,16 @@
             }
           </div>
         </form>
+        @if (owned().length) {
+          <h3>Other owned printings and copies</h3>
+          @for (other of owned(); track other.id) {
+            <button class="owned" (click)="choose(other.card, other)" [disabled]="busy()">
+              @if (image(other.card); as url) { <img [src]="url" alt=""> }
+              <span>{{other.quantity}} &times; {{other.card.set_name}} #{{other.card.collector_number}}<br>
+                {{other.finish}} &middot; {{other.grade}} &middot; {{other.location || 'Unassigned'}}</span>
+            </button>
+          }
+        }
       </div>
     </section>
   } @else if (importing) {
@@ -144,38 +202,90 @@
       </div>
     }
   } @else {
-    <form class="bar" (ngSubmit)="load()">
-      <input name="filter" aria-label="Filter inventory" placeholder="Name, set, box, condition, artist or type" [(ngModel)]="filter">
-      <select name="sort" aria-label="Sort by" [(ngModel)]="sort" (change)="load()">
-        @for (s of ['name','recent','quantity','location','set']; track s) { <option [value]="s">Sort by {{s}}</option> }
-      </select>
-      <button [disabled]="busy()">Filter</button>
-      <button type="button" [disabled]="busy()" (click)="exportInventory()">Export all JSON</button>
-      @if (catalog()?.count && !filter && !inventory().stacks) {
-        <input #backup hidden type="file" accept=".json,application/json"
-               (change)="backup.files?.[0] && restoreInventory(backup.files![0]); backup.value = ''">
-        <button type="button" [disabled]="busy()" (click)="backup.click()">Restore JSON</button>
-      }
-      <button type="button" (click)="list = !list">{{list ? 'Grid' : 'List'}}</button>
-    </form>
-    <div [class]="list ? 'list' : 'grid'">
-      @for (item of inventory().items; track item.id) {
-        <button class="tile" (click)="choose(item.card,item)" [disabled]="busy()">
-          @if (image(item.card); as url) { <img loading="lazy" [src]="url" [alt]="item.card.name"> }
-          <strong>{{item.quantity}} × {{item.card.name}}</strong>
-          <span>{{item.card.set_name}}<br>{{item.card.set.toUpperCase()}} #{{item.card.collector_number}} · {{item.card.lang}}</span>
-          <span>{{item.finish}} · {{item.grade}}</span>
-          <span>{{item.location || 'Unassigned'}}</span>
-        </button>
-      } @empty { <p>{{filter ? 'No matching entries.' : 'Your collection is empty.'}}</p> }
-    </div>
-    @if (page || inventory().stacks > 40) {
-      <div class="bar">
-        <button [disabled]="busy() || !page" (click)="load(page-1)">Previous</button>
-        Page {{page+1}}
-        <button [disabled]="busy() || (page+1)*40 >= inventory().stacks" (click)="load(page+1)">Next</button>
+    @if (filterCount() || filter) {
+      <div class="bar">{{inventory().stacks}} matching entries <button [disabled]="busy()" (click)="clearFilters()">Clear filters</button></div>
+    }
+    @if (marked.size) {
+      <div class="bar selection">
+        <strong>{{marked.size}} selected</strong>
+        <button (click)="selectPage()">Select page</button>
+        <select aria-label="Bulk condition" [(ngModel)]="bulkGrade">
+          <option value="">Keep condition</option>
+          @for (g of ['Unknown','NM','LP','MP','HP','DMG']; track g) { <option>{{g}}</option> }
+        </select>
+        <label><input type="checkbox" [(ngModel)]="moveCards">Change location</label>
+        @if (moveCards) { <input aria-label="New location" placeholder="Leave empty to unassign" maxlength="160" [(ngModel)]="bulkLocation"> }
+        <button class="primary" (click)="updateSelection()" [disabled]="busy() || (!bulkGrade && !moveCards)">Apply</button>
+        <button (click)="clearSelection()">Cancel</button>
       </div>
     }
+    <div class="collection">
+      @if (filtersOpen) {
+        <aside aria-label="Card filters" [attr.inert]="busy() ? '' : null">
+          @for (group of groups(); track group.key) {
+            <app-browse-filter-section [group]="group" [isOpen]="group.key === 'set'" (toggleValue)="changeFilter($event)" />
+          }
+        </aside>
+      }
+      <div class="results" [attr.inert]="busy() ? '' : null">
+        @if (!inventory().items.length) {
+          <p>{{filter || filterCount() ? 'No matching entries.' : 'Your collection is empty.'}}</p>
+        } @else if (list) {
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th><input type="checkbox" aria-label="Select page" [checked]="marked.size === inventory().items.length"
+                (change)="marked.size === inventory().items.length ? clearSelection() : selectPage()"></th>
+                <th>Name</th><th>Set</th><th>Number</th><th>Rarity</th><th>Qty</th><th>Finish</th><th>Condition</th><th>Location</th></tr></thead>
+              <tbody>
+                @for (item of inventory().items; track item.id) {
+                  <tr [appContextMenuFor]="actions" (contextmenu)="menuEntry = item" [class.marked]="marked.has(item.id)">
+                    <td><input type="checkbox" [attr.aria-label]="'Select ' + item.card.name" [checked]="marked.has(item.id)" (change)="toggleMark(item.id)"></td>
+                    <td><button class="row-title" (click)="choose(item.card,item)" [disabled]="busy()">
+                      @if (image(item.card); as url) { <img loading="lazy" [src]="url" alt=""> }{{item.card.name}}
+                    </button></td>
+                    <td>{{item.card.set_name}}</td><td>{{item.card.set.toUpperCase()}} #{{item.card.collector_number}}</td>
+                    <td>{{item.card.rarity}}</td><td>{{item.quantity}}</td><td>{{item.finish}}</td><td>{{item.grade}}</td><td>{{item.location || 'Unassigned'}}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <div class="grid" [style.--card-size]="cardWidth + 'px'">
+            @for (item of inventory().items; track item.id) {
+              <article [class.marked]="marked.has(item.id)" [appContextMenuFor]="actions" (contextmenu)="menuEntry = item">
+                <button class="cover" (click)="marked.size ? toggleMark(item.id) : choose(item.card,item)" [disabled]="busy()">
+                  <span class="art">
+                    @if (image(item.card); as url) { <img loading="lazy" [src]="url" [alt]="item.card.name"> }
+                    <span class="quantity">&times;{{item.quantity}}</span>
+                    @if (item.finish !== 'nonfoil') { <span class="finish">{{item.finish}}</span> }
+                  </span>
+                  <strong>{{item.card.name}}</strong>
+                  <span>{{item.card.set_name}} &middot; #{{item.card.collector_number}}</span>
+                  @if (showMetadata) { <span>{{item.grade}} &middot; {{item.location || 'Unassigned'}}</span> }
+                </button>
+                <input class="mark" type="checkbox" [attr.aria-label]="'Select ' + item.card.name" [checked]="marked.has(item.id)" (change)="toggleMark(item.id)">
+                <button class="actions" [attr.aria-label]="'Actions for ' + item.card.name" (focus)="menuEntry = item" (click)="menuEntry = item" [appMenuTriggerFor]="actions"><svg lucideEllipsis></svg></button>
+              </article>
+            }
+          </div>
+        }
+        <app-menu #actions ariaLabel="Card actions">
+          @if (menuEntry; as item) {
+            <app-menu-item value="edit" (selected)="choose(item.card,item)">View or edit</app-menu-item>
+            <app-menu-item value="select" (selected)="toggleMark(item.id)">{{marked.has(item.id) ? 'Deselect' : 'Select'}}</app-menu-item>
+            <app-menu-item value="remove" variant="destructive" (selected)="remove(item)">Remove entry</app-menu-item>
+          }
+        </app-menu>
+        @if (page || inventory().stacks > 40) {
+          <div class="bar">
+            <button [disabled]="busy() || !page" (click)="load(page-1)">Previous</button>
+            Page {{page+1}}
+            <button [disabled]="busy() || (page+1)*40 >= inventory().stacks" (click)="load(page+1)">Next</button>
+          </div>
+        }
+      </div>
+    </div>
   }
   <footer>Card data and images from <a href="https://scryfall.com">Scryfall</a>. This collection manager is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.</footer>
 </main>

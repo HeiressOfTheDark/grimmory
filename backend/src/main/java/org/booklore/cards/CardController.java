@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -141,14 +142,46 @@ public class CardController {
         return user.getId();
     }
 
+    private static final Map<String, String> FACETS = Map.of(
+            "set", "COALESCE(JSON_VALUE(p.metadata,'$.set_name'), p.set_code)",
+            "rarity", "JSON_VALUE(p.metadata,'$.rarity')",
+            "type", "JSON_VALUE(p.metadata,'$.type_line')",
+            "artist", "JSON_VALUE(p.metadata,'$.artist')",
+            "language", "JSON_VALUE(p.metadata,'$.lang')",
+            "finish", "i.finish", "condition", "i.grade", "location", "i.location");
+
+    @GetMapping("/facets")
+    Map<String, Map<String, Long>> facets() {
+        var counts = new LinkedHashMap<String, Map<String, Long>>();
+        var columns = new StringJoiner(", ");
+        FACETS.forEach((key, column) -> {
+            columns.add(column + " AS `" + key + "`");
+            counts.put(key, new TreeMap<>(String.CASE_INSENSITIVE_ORDER));
+        });
+        db.query("SELECT i.quantity, " + columns + """
+                 FROM card_inventory i JOIN card_printing p ON p.id=i.printing_id WHERE i.user_id=?
+                """, rs -> {
+            long quantity = rs.getLong("quantity");
+            for (var group : counts.entrySet()) {
+                String value = rs.getString(group.getKey());
+                if (value != null) group.getValue().merge(value, quantity, Long::sum);
+            }
+        }, owner());
+        return counts;
+    }
+
     @GetMapping
     Page inventory(@RequestParam(defaultValue = "") String q, @RequestParam(defaultValue = "0") int page,
-                   @RequestParam(defaultValue = "name") String sort) {
+                   @RequestParam(defaultValue = "name") String sort,
+                   @RequestParam MultiValueMap<String, String> filters) {
+        String direction = filters.getFirst("direction");
+        boolean descending = direction == null ? sort.equals("quantity") || sort.equals("recent") : direction.equals("desc");
+        String suffix = descending ? " DESC" : " ASC";
         String order = switch (sort) {
-            case "quantity" -> "i.quantity DESC";
+            case "quantity" -> "i.quantity";
             case "location" -> "i.location";
-            case "set" -> "p.set_code, p.collector_number";
-            case "recent" -> "i.id DESC";
+            case "set" -> FACETS.get("set") + suffix + ", CAST(p.collector_number AS UNSIGNED)" + suffix + ", p.collector_number";
+            case "recent" -> "i.id";
             default -> "p.name";
         };
         String filter = """
@@ -163,13 +196,65 @@ public class CardController {
                     """;
             args.add("%" + literal(q.strip()) + "%");
         }
+        // Only server-defined expressions enter SQL. Values within a group are alternatives.
+        for (var facet : FACETS.entrySet()) {
+            for (String prefix : List.of("include.", "exclude.")) {
+                var values = filters.get(prefix + facet.getKey());
+                if (values == null || values.isEmpty()) continue;
+                String column = facet.getValue();
+                String placeholders = String.join(",", Collections.nCopies(values.size(), "?"));
+                filter += prefix.equals("include.") ? " AND " + column + " IN (" + placeholders + ")"
+                        : " AND (" + column + " IS NULL OR " + column + " NOT IN (" + placeholders + "))";
+                args.addAll(values);
+            }
+        }
         long[] totals = db.queryForObject("SELECT SUM(i.quantity), COUNT(*)" + filter,
                 (rs, i) -> new long[]{rs.getLong(1), rs.getLong(2)}, args.toArray());
         args.add(offset(page));
-        List<Stack> items = db.query("SELECT i.*, p.metadata" + filter + " ORDER BY " + order + ", i.id LIMIT 40 OFFSET ?",
-                (rs, i) -> new Stack(rs.getLong("id"), rs.getLong("version"), json.readTree(rs.getString("metadata")),
-                        rs.getInt("quantity"), rs.getString("finish"), rs.getString("grade"), rs.getString("location")), args.toArray());
+        List<Stack> items = db.query("SELECT i.*, p.metadata" + filter + " ORDER BY " + order + suffix + ", i.id LIMIT 40 OFFSET ?",
+                this::readStack, args.toArray());
         return new Page(items, totals[0], totals[1]);
+    }
+
+    private Stack readStack(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Stack(rs.getLong("id"), rs.getLong("version"), json.readTree(rs.getString("metadata")),
+                rs.getInt("quantity"), rs.getString("finish"), rs.getString("grade"), rs.getString("location"));
+    }
+
+    @GetMapping("/owned/{printing}")
+    List<Stack> owned(@PathVariable UUID printing) {
+        return db.query("""
+                SELECT i.*, p.metadata FROM card_printing source
+                JOIN card_printing p ON p.name=source.name
+                JOIN card_inventory i ON i.printing_id=p.id
+                WHERE source.id=? AND i.user_id=?
+                  AND JSON_VALUE(p.metadata,'$.oracle_id') <=> JSON_VALUE(source.metadata,'$.oracle_id')
+                ORDER BY p.set_code, p.collector_number, i.id
+                """, this::readStack, printing.toString(), owner());
+    }
+
+    record Target(long id, long version) {}
+    record BulkEdit(@NotEmpty @Size(max = 40) List<@NotNull @Valid Target> targets,
+                    @Pattern(regexp = "NM|LP|MP|HP|DMG|Unknown") String grade,
+                    @Size(max = 160) String location) {}
+
+    @PutMapping("/bulk")
+    @Transactional
+    public void bulkEdit(@RequestBody @Valid BulkEdit edit) {
+        if (edit.grade() == null && edit.location() == null)
+            throw new APIException("Choose a field to update", HttpStatus.BAD_REQUEST);
+        long user = owner();
+        try {
+            for (var target : edit.targets()) {
+                requireChange(db.update("""
+                        UPDATE card_inventory SET grade=COALESCE(?,grade), location=COALESCE(?,location), version=version+1
+                        WHERE id=? AND user_id=? AND version=?
+                        """, edit.grade(), edit.location() == null ? null : edit.location().strip(),
+                        target.id(), user, target.version()));
+            }
+        } catch (DuplicateKeyException e) {
+            throw new APIException("Another entry already has these details", HttpStatus.CONFLICT);
+        }
     }
 
     private void checkFinish(Entry entry) {

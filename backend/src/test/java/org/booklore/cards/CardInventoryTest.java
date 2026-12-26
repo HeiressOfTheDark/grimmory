@@ -12,6 +12,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.testcontainers.mariadb.MariaDBContainer;
 import tools.jackson.databind.ObjectMapper;
@@ -28,7 +29,7 @@ class CardInventoryTest {
     private static final UUID ID = UUID.fromString("11111111-2222-3333-4444-555555555555");
     private static final String CARDS = """
             {"games":["arena"]}
-            {"id":"%s","games":["paper"],"name":"Example","set":"tst","collector_number":"001a","finishes":["nonfoil","foil"],"card_faces":[{"name":"Front"},{"name":"Back"}]}
+            {"id":"%s","games":["paper"],"name":"Example","set":"tst","set_name":"Test Edition","collector_number":"001a","finishes":["nonfoil","foil"],"card_faces":[{"name":"Front"},{"name":"Back"}]}
             """.formatted(ID);
 
     @EnableTransactionManagement
@@ -74,13 +75,14 @@ class CardInventoryTest {
         assertEquals("Back", api.search("tst 001a", 0).getFirst().at("/card_faces/1/name").asString());
         assertTrue(api.search("%", 0).isEmpty());
         var add = new CardController.Entry(ID, 2, "nonfoil", "NM", "Box 1");
+        var filters = new LinkedMultiValueMap<String, String>();
         user.setId(3L);
         assertTrue(api.hasLibrary());
-        assertEquals(4, api.inventory("", 0, "name").copies());
+        assertEquals(4, api.inventory("", 0, "name", filters).copies());
         user.setId(1L);
         assertFalse(api.hasLibrary());
         assertThrows(APIException.class, () -> api.add(add));
-        assertThrows(APIException.class, () -> api.inventory("", 0, "name"));
+        assertThrows(APIException.class, () -> api.inventory("", 0, "name", filters));
         api.createLibrary();
         api.createLibrary();
         assertTrue(api.hasLibrary());
@@ -92,15 +94,40 @@ class CardInventoryTest {
         assertThrows(APIException.class, () -> api.importCards(new CardController.Batch(java.util.List.of(add, invalid))));
         assertTrue(api.export().isEmpty());
         api.importCards(new CardController.Batch(java.util.List.of(add, add)));
-        var imported = api.inventory("", 0, "name").items().getFirst();
+        var imported = api.inventory("", 0, "name", filters).items().getFirst();
         assertEquals(4, imported.quantity());
-        api.remove(imported.id(), imported.version());
+        assertEquals(4L, api.facets().get("set").get("Test Edition"));
+        filters.add("include.set", "Test Edition");
+        filters.add("include.finish", "foil");
+        assertEquals(0, api.inventory("", 0, "name", filters).copies());
+        filters.add("include.finish", "nonfoil");
+        assertEquals(4, api.inventory("Example", 0, "name", filters).copies());
+        filters.add("exclude.location", "Box 1");
+        assertEquals(0, api.inventory("", 0, "name", filters).stacks());
+        filters.clear();
+        var target = new CardController.Target(imported.id(), imported.version());
+        assertThrows(APIException.class, () -> api.bulkEdit(new CardController.BulkEdit(
+                java.util.List.of(target, target), "NM", "Moved")));
+        assertEquals("Box 1", api.owned(ID).getFirst().location());
+        api.bulkEdit(new CardController.BulkEdit(java.util.List.of(target), null, "Moved"));
+        var moved = api.owned(ID).getFirst();
+        assertEquals("Moved", moved.location());
+        assertEquals(1, api.owned(ID).size());
+        var extra = api.add(new CardController.Entry(ID, 1, "foil", "NM", "Second"));
+        filters.set("direction", "asc");
+        assertEquals(1, api.inventory("", 0, "quantity", filters).items().getFirst().quantity());
+        filters.set("direction", "desc");
+        assertEquals(4, api.inventory("", 0, "quantity", filters).items().getFirst().quantity());
+        assertEquals(2, api.inventory("", 0, "set", filters).stacks());
+        filters.clear();
+        api.remove(extra.id(), extra.version());
+        api.remove(moved.id(), moved.version());
         var first = api.add(add);
         var second = api.add(add);
         assertEquals(4, second.quantity());
         assertEquals(first.id(), second.id());
         assertThrows(APIException.class, () -> api.remove(first.id(), first.version()));
-        var row = api.inventory("", 0, "name").items().getFirst();
+        var row = api.inventory("", 0, "name", filters).items().getFirst();
         assertEquals(4, row.quantity());
         assertThrows(APIException.class, () -> api.add(new CardController.Entry(ID, 1, "etched", "LP", "")));
         assertEquals("001a", api.export().getFirst().collectorNumber());
@@ -108,7 +135,7 @@ class CardInventoryTest {
         assertFalse(api.hasLibrary());
         api.createLibrary();
         assertTrue(api.export().isEmpty());
-        assertEquals(0, api.inventory("", 0, "name").copies());
+        assertEquals(0, api.inventory("", 0, "name", filters).copies());
         assertThrows(APIException.class, () -> api.remove(row.id(), row.version()));
         assertThrows(APIException.class, () -> api.edit(row.id(), row.version(), add));
         api.add(add);
@@ -116,7 +143,7 @@ class CardInventoryTest {
         api.edit(row.id(), row.version(), new CardController.Entry(ID, 3, "foil", "LP", "Box 2"));
         assertThrows(APIException.class, () -> api.edit(row.id(), row.version(), add));
         catalog.importCards(new BufferedReader(new StringReader(CARDS.replace("Example", "Renamed"))));
-        var saved = api.inventory("Box 2", 0, "location").items().getFirst();
+        var saved = api.inventory("Box 2", 0, "location", filters).items().getFirst();
         assertEquals(3, saved.quantity());
         assertEquals("Renamed", saved.card().path("name").asString());
         var backup = mapper.readTree(mapper.writeValueAsString(api.export()));
@@ -138,9 +165,9 @@ class CardInventoryTest {
         assertTrue(api.export().isEmpty());
         api.restore(backup);
         assertEquals(backup, mapper.readTree(mapper.writeValueAsString(api.export())));
-        var restored = api.inventory("", 0, "name").items().getFirst();
+        var restored = api.inventory("", 0, "name", filters).items().getFirst();
         api.remove(restored.id(), restored.version());
-        assertEquals(0, api.inventory("", 0, "name").stacks());
+        assertEquals(0, api.inventory("", 0, "name", filters).stacks());
         assertTrue(api.hasLibrary());
     }
 }

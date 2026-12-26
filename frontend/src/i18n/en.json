@@ -1,4 +1,14 @@
 {
+  "cardFilters": {
+    "set": "Set",
+    "rarity": "Rarity",
+    "type": "Card type",
+    "artist": "Artist",
+    "language": "Language",
+    "finish": "Finish",
+    "condition": "Condition",
+    "location": "Location"
+  },
   "common": {
     "viewDocumentation": "View documentation",
     "save": "Save",
