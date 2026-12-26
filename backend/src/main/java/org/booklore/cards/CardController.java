@@ -32,6 +32,10 @@ public class CardController {
         restore.restore(owner(), rows);
     }
 
+    @PostMapping("/import/json")
+    void importJson(@RequestBody JsonNode rows) {
+        restore.merge(owner(), rows);
+    }
 
     record Stack(long id, long version, JsonNode card, int quantity, String finish, String grade, String location) {}
     record Page(List<Stack> items, long copies, long stacks) {}
@@ -303,6 +307,25 @@ public class CardController {
     }
 
     record Target(long id, long version) {}
+    record BulkDelete(@NotEmpty @Size(max = 500) List<@NotNull @Valid Target> targets) {}
+
+    @PostMapping("/bulk/delete")
+    @Transactional
+    public void bulkDelete(@RequestBody @Valid BulkDelete request) {
+        var args = new ArrayList<Long>();
+        args.add(owner());
+        for (var target : request.targets()) {
+            args.add(target.id());
+            args.add(target.version());
+        }
+        String pairs = String.join(",", Collections.nCopies(request.targets().size(), "(?,?)"));
+        int deleted = db.update("DELETE FROM card_inventory WHERE user_id=? AND (id, version) IN (" + pairs + ")",
+                args.toArray());
+        if (deleted != request.targets().size()) {
+            throw new APIException("Selection changed or unavailable", HttpStatus.CONFLICT);
+        }
+    }
+
     record BulkEdit(@NotEmpty @Size(max = 500) List<@NotNull @Valid Target> targets,
                     @Pattern(regexp = "NM|LP|MP|HP|DMG|Unknown") String grade,
                     @Size(max = 160) String location,

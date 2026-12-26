@@ -3,12 +3,98 @@ import {signal} from '@angular/core';
 import {provideHttpClient} from '@angular/common/http';
 import {HttpTestingController, provideHttpClientTesting} from '@angular/common/http/testing';
 import {TestBed} from '@angular/core/testing';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {UserService} from '../settings/user-management/user.service';
 import {getTranslocoModule} from '../../core/testing/transloco-testing';
 import {CardsComponent} from './cards.component';
 
 describe('personal card collection', () => {
+  it('imports an export into a populated collection after confirmation', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    const page = {items: [], stacks: 1, copies: 2};
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
+    http.expectOne(r => r.url.endsWith('/cards')).flush(page);
+    await fixture.whenStable();
+    const root: HTMLElement = fixture.nativeElement;
+    root.querySelector<HTMLButtonElement>('.tools .more')!.click();
+    await fixture.whenStable();
+    const picker = root.querySelector<HTMLInputElement>('input[type=file]')!;
+    const click = vi.spyOn(picker, 'click').mockImplementation(() => {});
+    Array.from(document.querySelectorAll<HTMLElement>('app-menu-item'))
+      .find(node => node.textContent?.trim() === 'Import JSON')!.click();
+    expect(click).toHaveBeenCalledOnce();
+    const rows = [{scryfallId: '11111111-2222-3333-4444-555555555555', quantity: 2, finish: 'foil', grade: 'NM', location: 'Box'}];
+    const file = new File([JSON.stringify(rows)], 'export.json');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      await fixture.componentInstance.importJson(file);
+      http.verify();
+      const saving = fixture.componentInstance.importJson(file);
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+      const post = http.expectOne(r => r.url.endsWith('/import/json'));
+      expect(post.request.body).toEqual(rows);
+      post.flush(null);
+      await Promise.resolve();
+      http.expectOne(r => r.url.endsWith('/cards')).flush(page);
+      await saving;
+      expect(fixture.componentInstance.message()).toContain('Import complete');
+      http.verify();
+    } finally {
+      confirm.mockRestore();
+      click.mockRestore();
+    }
+  });
+
+  it('confirms the total copies before deleting selected entries across pages', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    const component = fixture.componentInstance;
+    const card = {name: 'Example', set: 'sos', finishes: ['foil']};
+    const entry = {id: 1, version: 2, quantity: 3, finish: 'foil', card};
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 100});
+    http.expectOne(r => r.url.endsWith('/cards')).flush({items: [entry], stacks: 41, copies: 43});
+    await fixture.whenStable();
+    component.selectPage();
+    const next = component.goToPage(1);
+    http.expectOne(r => r.params.get('page') === '1').flush({
+      items: [{...entry, id: 41, version: 0, quantity: 1}], stacks: 41, copies: 43,
+    });
+    await next;
+    component.selectPage();
+    fixture.detectChanges();
+    const button: HTMLButtonElement = fixture.nativeElement.querySelector('.delete-selection');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      button.click();
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('4 cards across 2 selected entries'));
+      http.verify();
+      expect(component.marked.size).toBe(2);
+      button.click();
+      const request = http.expectOne(r => r.method === 'POST' && r.url.endsWith('/bulk/delete'));
+      expect(request.request.body.targets).toEqual([{id: 1, version: 2}, {id: 41, version: 0}]);
+      request.flush(null);
+      await Promise.resolve();
+      http.expectOne(r => r.params.get('page') === '1').flush({items: [], stacks: 39, copies: 39});
+      await Promise.resolve();
+      http.expectOne(r => r.params.get('page') === '0').flush({items: [], stacks: 39, copies: 39});
+      await fixture.whenStable();
+      expect(component.marked.size).toBe(0);
+      expect(component.page).toBe(0);
+      http.verify();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it('opens a set by code and keeps versioned selections across pages', async () => {
     TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
       provideHttpClient(), provideHttpClientTesting(),

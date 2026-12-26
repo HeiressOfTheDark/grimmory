@@ -241,8 +241,36 @@ export class CardsComponent {
     this.moveCards = false;
   }
 
+  private selectedTargets() {
+    return Array.from(this.marked.values(), ({id, version}) => ({id, version}));
+  }
+
+  deleteSelection() {
+    const targets = this.selectedTargets();
+    if (this.busy() || !targets.length) return;
+    const copies = Array.from(this.marked.values()).reduce((sum, item) => sum + item.quantity, 0);
+    const summary = copies + (copies === 1 ? ' card' : ' cards') + ' across ' + targets.length
+      + (targets.length === 1 ? ' selected entry' : ' selected entries');
+    if (!confirm('Delete ' + summary + ' from your collection? This cannot be undone.')) return;
+    return this.run(async () => {
+      try {
+        await firstValueFrom(this.http.post(this.url + '/bulk/delete', {targets}));
+      } catch (e) {
+        if (!(e instanceof HttpErrorResponse) || e.status !== 409) throw e;
+        this.error.set('Nothing deleted. The selection changed. Review the refreshed collection and select again.');
+        this.dirty = true;
+        await this.refresh(this.page);
+        return;
+      }
+      this.clearSelection();
+      this.dirty = true;
+      this.message.set('Deleted ' + summary + '.');
+      await this.refresh(this.page);
+    });
+  }
+
   updateSelection() {
-    const targets = Array.from(this.marked.values()).map(({id, version}) => ({id, version}));
+    const targets = this.selectedTargets();
     if (!targets.length || (!this.bulkGrade && !this.bulkFinish && !this.moveCards)) return;
     return this.run(async () => {
       await firstValueFrom(this.http.put(this.url + '/bulk', {
@@ -390,7 +418,7 @@ export class CardsComponent {
     this.dirty = false;
   }
 
-  restoreInventory(file: File) {
+  importJson(file: File) {
     return this.run(async () => {
       if (file.size > 64 * 1024 * 1024) {
         this.error.set('Choose a Grimmory JSON export under 64 MiB.');
@@ -407,16 +435,17 @@ export class CardsComponent {
         this.error.set('Choose a Grimmory export containing 1–100,000 entries.');
         return;
       }
-      if (!confirm('Restore ' + rows.length + ' entries to your empty personal collection?')) return;
+      if (!confirm('Import ' + rows.length + ' entries into your collection?\n\n'
+        + 'Matching printings with the same finish, condition and location keep the higher quantity. '
+        + 'Other entries are added. Nothing is removed.')) return;
       try {
-        await firstValueFrom(this.http.post(this.url + '/restore', rows));
+        await firstValueFrom(this.http.post(this.url + '/import/json', rows));
       } catch (e) {
-        if (!(e instanceof HttpErrorResponse) || ![400,409].includes(e.status)) throw e;
-        this.error.set(e.status === 409 ? 'Only an empty collection can be restored.'
-          : 'Nothing restored. Check for duplicates, invalid entries or missing printings.');
+        if (!(e instanceof HttpErrorResponse) || e.status !== 400) throw e;
+        this.error.set('Nothing imported. Check for invalid entries, unsupported finishes or missing printings.');
         return;
       }
-      this.message.set('Restored ' + rows.length + ' entries.');
+      this.message.set('Import complete. Processed ' + rows.length + (rows.length === 1 ? ' entry.' : ' entries.'));
       this.activeSet = undefined;
       this.picks.set(new Map());
       this.filter = '';

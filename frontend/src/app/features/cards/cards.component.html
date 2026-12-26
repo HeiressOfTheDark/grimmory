@@ -38,7 +38,7 @@
       </div>
     </app-page-header>
     <input #backup hidden type="file" accept=".json,application/json"
-      (change)="backup.files?.[0] && restoreInventory(backup.files![0]); backup.value = ''">
+      (change)="backup.files?.[0] && importJson(backup.files![0]); backup.value = ''">
     <app-menu #options ariaLabel="Collection options">
       @if (!list) {
         <app-browse-card-size-menu-items [smallerDisabled]="cardWidth <= 120" [largerDisabled]="cardWidth >= 300"
@@ -46,9 +46,7 @@
         <app-menu-item value="metadata" (selected)="showMetadata = !showMetadata">{{showMetadata ? 'Hide' : 'Show'}} condition and location</app-menu-item>
       }
       <app-menu-item value="export" (selected)="exportInventory()">Export all JSON</app-menu-item>
-      @if (catalog()?.count && !filter && !filterCount() && !activeSet && !inventory().stacks) {
-        <app-menu-item value="restore" (selected)="backup.click()">Restore JSON</app-menu-item>
-      }
+      <app-menu-item value="import-json" [disabled]="!catalog()?.count" (selected)="backup.click()">Import JSON</app-menu-item>
       @if (user()?.permissions?.admin) {
         <app-menu-item value="sync" [disabled]="!!catalog()?.running" (selected)="status(true)">{{catalog()?.count ? 'Update' : 'Download'}} Scryfall catalog</app-menu-item>
       }
@@ -238,6 +236,7 @@
         <label><input type="checkbox" [(ngModel)]="moveCards">Change location</label>
         @if (moveCards) { <input aria-label="New location" placeholder="Leave empty to unassign" maxlength="160" [(ngModel)]="bulkLocation"> }
         <button class="primary" (click)="updateSelection()" [disabled]="busy() || (!bulkGrade && !bulkFinish && !moveCards)">Apply</button>
+        <button class="delete-selection" [disabled]="busy()" (click)="deleteSelection()">Delete selected</button>
         <button (click)="clearSelection()">Cancel</button>
       </div>
     }

@@ -19,9 +19,13 @@ Use **Filter** to include or exclude metadata values. Card color and color ident
 
 Select cards in Grid or Table to edit up to 500 entries across pages. **Select page** toggles the current page. Changing the search, sort or filters clears the selection. Choose a shared finish, condition or location and press **Apply**. A blank location with **Change location** checked unassigns the cards. A stale entry or a change that would merge stacks cancels the entire edit.
 
+**Delete selected** removes every copy in the selected entries across pages. Review the entry and card counts before confirming. If any entry has changed or is no longer available, nothing is deleted. Deletion has no undo.
+
 ## Recover a collection
 
-Sign into the intended account, download or refresh the catalog, clear any filters and choose **Restore JSON** in an empty collection. Verify the entry count before confirming. The server assigns all rows to the signed-in user. A nonempty collection, duplicate stack, unavailable printing, unsupported finish or malformed ownership field prevents the entire restore. A failed restore does not erase existing data. If the connection drops, reload before retrying.
+Sign into the intended account and download the Scryfall catalog if needed. In Grid or Table, open **Collection options** and choose **Import JSON**. Select a file from **Export all JSON** and confirm the entry count. Import works with empty and populated collections, even when filters are active.
+
+Matching printings with the same finish, condition and location keep the higher quantity. Repeating the same import does not double the count. A different location creates a separate entry, so importing a backup made before a move can bring back the old location. Import never removes existing cards. An unavailable printing, unsupported finish or invalid ownership field cancels the entire import.
 
 The UI accepts exports up to 64 MiB and 100,000 entries. The ingress and application must accept the request size. For larger collections use a database backup. Test recovery with a separate account on an isolated instance before relying on the export. Never clear a live collection to test restore.
 

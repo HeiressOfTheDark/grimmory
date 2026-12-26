@@ -195,6 +195,29 @@ class CardInventoryTest {
         var restored = api.inventory("", 0, "name", filters).items().getFirst();
         api.remove(restored.id(), restored.version());
         assertEquals(0, api.inventory("", 0, "name", filters).stacks());
+        api.importJson(backup);
+        api.importJson(backup);
+        assertEquals(backup, mapper.readTree(mapper.writeValueAsString(api.export())));
+        var changed = original.deepCopy().put("quantity", 7);
+        var separate = original.deepCopy().put("location", "Binder");
+        api.importJson(mapper.createArrayNode().add(changed).add(separate));
+        api.importJson(backup);
+        var merged = api.inventory("", 0, "name", filters);
+        assertEquals(2, merged.stacks());
+        assertEquals(10, merged.copies());
+        assertEquals(1, api.inventory("Box 2", 0, "name", filters).items().getFirst().version());
+        assertThrows(APIException.class, () -> api.importJson(many));
+        assertEquals(merged, api.inventory("", 0, "name", filters));
+        var targets = merged.items().stream().map(item -> new CardController.Target(item.id(), item.version())).toList();
+        var stale = new CardController.Target(targets.getLast().id(), targets.getLast().version() + 1);
+        assertThrows(APIException.class, () -> api.bulkDelete(new CardController.BulkDelete(
+                java.util.List.of(targets.getFirst(), stale))));
+        assertEquals(merged, api.inventory("", 0, "name", filters));
+        user.setId(2L);
+        assertThrows(APIException.class, () -> api.bulkDelete(new CardController.BulkDelete(targets)));
+        user.setId(1L);
+        api.bulkDelete(new CardController.BulkDelete(targets));
+        assertTrue(api.export().isEmpty());
         assertTrue(api.hasLibrary());
     }
 }
