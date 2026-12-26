@@ -1,4 +1,4 @@
-<main>
+<main [class]="adding || importing || selected() ? 'card-editor' : 'app-page app-page-full'">
   @if (adding || importing || selected()) {
     <header>
       <button [disabled]="busy()" (click)="close()">&larr; Magic: The Gathering</button>
