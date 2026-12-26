@@ -1,3 +1,4 @@
+import {Title} from '@angular/platform-browser';
 import {signal} from '@angular/core';
 import {provideHttpClient} from '@angular/common/http';
 import {HttpTestingController, provideHttpClientTesting} from '@angular/common/http/testing';
@@ -8,6 +9,76 @@ import {getTranslocoModule} from '../../core/testing/transloco-testing';
 import {CardsComponent} from './cards.component';
 
 describe('personal card collection', () => {
+  it('opens a set by code and keeps versioned selections across pages', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    const root: HTMLElement = fixture.nativeElement;
+    const component = fixture.componentInstance;
+    const card = {id: 'a', name: 'Example', set: 'sos', set_name: 'Secrets of Strixhaven', collector_number: '51',
+      lang: 'en', rarity: 'rare', finishes: ['foil','nonfoil']};
+    const entry = {id: 1, version: 2, quantity: 1, finish: 'foil', grade: 'NM', location: 'Box', card};
+    const page = {items: [entry], stacks: 41, copies: 41};
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 100});
+    http.expectOne(r => r.url.endsWith('/cards')).flush(page);
+    await fixture.whenStable();
+    root.querySelector<HTMLButtonElement>('[aria-label="Collection view"] button:last-child')!.click();
+    http.expectOne(r => r.url.endsWith('/sets')).flush([{name: card.set_name, code: 'sos', owned: 40, total: 100, copies: 41}]);
+    await fixture.whenStable();
+    expect(root.querySelector('.set-count')?.textContent).toContain('40%');
+    root.querySelector<HTMLButtonElement>('.set-tile')!.click();
+    http.expectOne(r => r.params.get('setCode') === 'sos').flush(page);
+    await fixture.whenStable();
+    component.selectPage();
+    const next = component.goToPage(1);
+    http.expectOne(r => r.params.get('page') === '1').flush({...page, items: [{...entry, id: 2, card: {...card, finishes: ['foil']}}]});
+    await next;
+    component.selectPage();
+    expect(component.sharedFinishes).toEqual(['foil']);
+    component.bulkFinish = 'foil';
+    const update = component.updateSelection();
+    const put = http.expectOne(r => r.url.endsWith('/bulk'));
+    expect(put.request.body.targets).toEqual([{id: 1, version: 2}, {id: 2, version: 2}]);
+    expect(put.request.body.finish).toBe('foil');
+    put.flush(null);
+    await Promise.resolve();
+    http.expectOne(r => r.params.get('setCode') === 'sos').flush(page);
+    await update;
+    expect(component.marked.size).toBe(0);
+    http.verify();
+  });
+
+  it('hides the Add menu when switching to either entry screen', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const fixture = TestBed.createComponent(CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
+    http.expectOne(r => r.url.endsWith('/cards')).flush({items: [], stacks: 0, copies: 0});
+    await fixture.whenStable();
+    const root: HTMLElement = fixture.nativeElement;
+    for (const label of ['Bulk import', 'Add physical card']) {
+      root.querySelector<HTMLButtonElement>('.tools .primary')!.click();
+      await fixture.whenStable();
+      const item = Array.from(document.querySelectorAll<HTMLElement>('app-menu-item'))
+        .find(node => node.textContent?.trim() === label)!;
+      const menu = item.closest('app-menu')!;
+      expect(menu.classList.contains('hidden')).toBe(false);
+      item.click();
+      await fixture.whenStable();
+      expect(root.querySelector(label === 'Bulk import' ? 'textarea' : 'input[name=query]')).toBeTruthy();
+      expect(menu.isConnected && !menu.classList.contains('hidden')).toBe(false);
+      root.querySelector<HTMLButtonElement>('header button')!.click();
+      await fixture.whenStable();
+    }
+    http.verify();
+  });
+
   it('switches views, edits selected rows and follows a detail chip back to the collection', async () => {
     TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
       provideHttpClient(), provideHttpClientTesting(),
@@ -24,14 +95,16 @@ describe('personal card collection', () => {
     http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
     http.expectOne(r => r.url.endsWith('/cards')).flush(page);
     await fixture.whenStable();
+    const title = TestBed.inject(Title);
+    expect(title.getTitle()).toBe('Magic: The Gathering - Grimmory');
     expect(root.querySelector('.finish')?.textContent).toContain('foil');
-    root.querySelector<HTMLButtonElement>('[aria-label="Collection view"] button:last-child')!.click();
+    root.querySelector<HTMLButtonElement>('[aria-label="Collection view"] button:nth-child(2)')!.click();
     await fixture.whenStable();
     root.querySelector<HTMLInputElement>('tbody input')!.click();
     component.bulkGrade = 'LP';
     const update = component.updateSelection();
     const put = http.expectOne(r => r.url.endsWith('/bulk'));
-    expect(put.request.body).toEqual({targets: [{id: 1, version: 2}], grade: 'LP', location: null});
+    expect(put.request.body).toEqual({targets: [{id: 1, version: 2}], grade: 'LP', location: null, finish: null});
     put.flush(null);
     await Promise.resolve();
     http.expectOne(r => r.url.endsWith('/cards')).flush(page);
@@ -40,6 +113,7 @@ describe('personal card collection', () => {
     root.querySelector<HTMLButtonElement>('.row-title')!.click();
     http.expectOne(r => r.url.endsWith('/owned/a')).flush([entry, {...entry, id: 2, location: 'Binder'}]);
     await fixture.whenStable();
+    expect(title.getTitle()).toBe('Magic: The Gathering/Example - Grimmory');
     expect(root.querySelector('.owned')?.textContent).toContain('Binder');
     expect(root.textContent).toContain('2026-04-24');
     root.querySelector<HTMLButtonElement>('.chips button')!.click();
@@ -47,6 +121,7 @@ describe('personal card collection', () => {
     await Promise.resolve();
     http.expectOne(r => r.url.endsWith('/facets')).flush({set: {[card.set_name]: 3}});
     await fixture.whenStable();
+    expect(title.getTitle()).toBe('Magic: The Gathering - Grimmory');
     expect(root.querySelector('table')).toBeTruthy();
     http.verify();
   });

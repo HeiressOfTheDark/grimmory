@@ -142,13 +142,65 @@ public class CardController {
         return user.getId();
     }
 
-    private static final Map<String, String> FACETS = Map.of(
-            "set", "COALESCE(JSON_VALUE(p.metadata,'$.set_name'), p.set_code)",
-            "rarity", "JSON_VALUE(p.metadata,'$.rarity')",
-            "type", "JSON_VALUE(p.metadata,'$.type_line')",
-            "artist", "JSON_VALUE(p.metadata,'$.artist')",
-            "language", "JSON_VALUE(p.metadata,'$.lang')",
-            "finish", "i.finish", "condition", "i.grade", "location", "i.location");
+    record SetProgress(String code, String name, long owned, long total, long copies) {}
+
+    @GetMapping("/sets")
+    List<SetProgress> sets() {
+        // Count collector numbers once across languages, finishes and storage locations.
+        return db.query("""
+                SELECT held.code, held.name, held.owned, COUNT(DISTINCT catalog.collector_number) total, held.copies
+                FROM (
+                    SELECT p.set_code code, MAX(JSON_VALUE(p.metadata,'$.set_name')) name,
+                           COUNT(DISTINCT p.collector_number) owned, SUM(i.quantity) copies
+                    FROM card_inventory i JOIN card_printing p ON p.id=i.printing_id
+                    WHERE i.user_id=? GROUP BY p.set_code
+                ) held JOIN card_printing catalog ON catalog.set_code=held.code
+                GROUP BY held.code, held.name, held.owned, held.copies ORDER BY held.name, held.code
+                """, (rs, i) -> new SetProgress(rs.getString("code"), rs.getString("name"),
+                rs.getLong("owned"), rs.getLong("total"), rs.getLong("copies")), owner());
+    }
+
+    private static final Map<String, String> FACETS = new LinkedHashMap<>();
+    private static final Set<String> TOKENS = Set.of("color", "identity", "cardType", "subtype");
+
+    private static String colors(String path) {
+        String json = "JSON_QUERY(p.metadata,'" + path + "')";
+        if (path.equals("$.colors")) {
+            json = "COALESCE(" + json + ", JSON_MERGE_PRESERVE(JSON_QUERY(p.metadata,'$.card_faces[0].colors'),"
+                    + " JSON_QUERY(p.metadata,'$.card_faces[1].colors')))";
+        }
+        return "CASE WHEN JSON_LENGTH(" + json + ")=0 THEN 'C' ELSE REGEXP_REPLACE(" + json + ", '[^WUBRG]+', ' ') END";
+    }
+
+    private static String subtype(String face) {
+        return "IF(INSTR(" + face + ", ' — '), SUBSTRING_INDEX(" + face + ", ' — ', -1), '')";
+    }
+
+    static {
+        String type = "JSON_VALUE(p.metadata,'$.type_line')";
+        FACETS.put("set", "COALESCE(JSON_VALUE(p.metadata,'$.set_name'), p.set_code)");
+        FACETS.put("rarity", "JSON_VALUE(p.metadata,'$.rarity')");
+        FACETS.put("type", type);
+        String front = "SUBSTRING_INDEX(" + type + ", ' // ', 1)";
+        String back = "SUBSTRING_INDEX(" + type + ", ' // ', -1)";
+        FACETS.put("cardType", "CONCAT_WS(' ', SUBSTRING_INDEX(" + front + ", ' — ', 1), SUBSTRING_INDEX(" + back + ", ' — ', 1))");
+        FACETS.put("subtype", "CONCAT_WS(' ', " + subtype(front) + ", " + subtype(back) + ")");
+        FACETS.put("color", colors("$.colors"));
+        FACETS.put("identity", colors("$.color_identity"));
+        FACETS.put("mana", "CAST(JSON_VALUE(p.metadata,'$.cmc') AS DECIMAL(10,2)) + 0e0");
+        FACETS.put("year", "LEFT(JSON_VALUE(p.metadata,'$.released_at'),4)");
+        FACETS.put("artist", "JSON_VALUE(p.metadata,'$.artist')");
+        FACETS.put("language", "JSON_VALUE(p.metadata,'$.lang')");
+        FACETS.put("finish", "i.finish");
+        FACETS.put("condition", "i.grade");
+        FACETS.put("location", "i.location");
+        FACETS.put("assigned", "IF(i.location='', 'Unassigned', 'Assigned')");
+        FACETS.put("copies", """
+                IF(i.quantity>1 OR EXISTS(SELECT 1 FROM card_inventory other
+                    WHERE other.user_id=i.user_id AND other.printing_id=i.printing_id AND other.id<>i.id),
+                    'Multiple copies', 'Single copy')
+                """);
+    }
 
     @GetMapping("/facets")
     Map<String, Map<String, Long>> facets() {
@@ -164,7 +216,12 @@ public class CardController {
             long quantity = rs.getLong("quantity");
             for (var group : counts.entrySet()) {
                 String value = rs.getString(group.getKey());
-                if (value != null) group.getValue().merge(value, quantity, Long::sum);
+                if (value == null) continue;
+                if (TOKENS.contains(group.getKey())) {
+                    for (String token : new HashSet<>(Arrays.asList(value.split(" +")))) {
+                        if (!token.isBlank()) group.getValue().merge(token, quantity, Long::sum);
+                    }
+                } else group.getValue().merge(value, quantity, Long::sum);
             }
         }, owner());
         return counts;
@@ -196,12 +253,24 @@ public class CardController {
                     """;
             args.add("%" + literal(q.strip()) + "%");
         }
+        String code = filters.getFirst("setCode");
+        if (code != null) {
+            filter += " AND p.set_code=?";
+            args.add(code);
+        }
         // Only server-defined expressions enter SQL. Values within a group are alternatives.
         for (var facet : FACETS.entrySet()) {
             for (String prefix : List.of("include.", "exclude.")) {
                 var values = filters.get(prefix + facet.getKey());
                 if (values == null || values.isEmpty()) continue;
                 String column = facet.getValue();
+                if (TOKENS.contains(facet.getKey())) {
+                    String match = "LOCATE(CONCAT(' ', ?, ' '), CONCAT(' ', COALESCE(" + column + ", ''), ' '))>0";
+                    filter += prefix.equals("include.") ? " AND (" : " AND NOT (";
+                    filter += String.join(" OR ", Collections.nCopies(values.size(), match)) + ")";
+                    args.addAll(values);
+                    continue;
+                }
                 String placeholders = String.join(",", Collections.nCopies(values.size(), "?"));
                 filter += prefix.equals("include.") ? " AND " + column + " IN (" + placeholders + ")"
                         : " AND (" + column + " IS NULL OR " + column + " NOT IN (" + placeholders + "))";
@@ -234,23 +303,27 @@ public class CardController {
     }
 
     record Target(long id, long version) {}
-    record BulkEdit(@NotEmpty @Size(max = 40) List<@NotNull @Valid Target> targets,
+    record BulkEdit(@NotEmpty @Size(max = 500) List<@NotNull @Valid Target> targets,
                     @Pattern(regexp = "NM|LP|MP|HP|DMG|Unknown") String grade,
-                    @Size(max = 160) String location) {}
+                    @Size(max = 160) String location,
+                    @Pattern(regexp = "nonfoil|foil|etched") String finish) {}
 
     @PutMapping("/bulk")
     @Transactional
     public void bulkEdit(@RequestBody @Valid BulkEdit edit) {
-        if (edit.grade() == null && edit.location() == null)
+        if (edit.grade() == null && edit.location() == null && edit.finish() == null)
             throw new APIException("Choose a field to update", HttpStatus.BAD_REQUEST);
         long user = owner();
         try {
             for (var target : edit.targets()) {
                 requireChange(db.update("""
-                        UPDATE card_inventory SET grade=COALESCE(?,grade), location=COALESCE(?,location), version=version+1
-                        WHERE id=? AND user_id=? AND version=?
+                        UPDATE card_inventory SET grade=COALESCE(?,grade), location=COALESCE(?,location),
+                            finish=COALESCE(?,finish), version=version+1
+                        WHERE id=? AND user_id=? AND version=? AND (? IS NULL OR EXISTS(
+                            SELECT 1 FROM card_printing p WHERE p.id=card_inventory.printing_id
+                            AND JSON_CONTAINS(p.metadata, JSON_QUOTE(?), '$.finishes')))
                         """, edit.grade(), edit.location() == null ? null : edit.location().strip(),
-                        target.id(), user, target.version()));
+                        edit.finish(), target.id(), user, target.version(), edit.finish(), edit.finish()));
             }
         } catch (DuplicateKeyException e) {
             throw new APIException("Another entry already has these details", HttpStatus.CONFLICT);

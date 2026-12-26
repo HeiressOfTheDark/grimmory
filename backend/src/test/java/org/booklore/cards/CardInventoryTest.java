@@ -29,7 +29,7 @@ class CardInventoryTest {
     private static final UUID ID = UUID.fromString("11111111-2222-3333-4444-555555555555");
     private static final String CARDS = """
             {"games":["arena"]}
-            {"id":"%s","games":["paper"],"name":"Example","set":"tst","set_name":"Test Edition","collector_number":"001a","finishes":["nonfoil","foil"],"card_faces":[{"name":"Front"},{"name":"Back"}]}
+            {"id":"%s","games":["paper"],"name":"Example","set":"tst","set_name":"Test Edition","colors":["U","R"],"color_identity":["U","R","G"],"cmc":3.0,"released_at":"2025-01-01","type_line":"Legendary Creature — Elf Wizard // Artifact — Equipment","collector_number":"001a","finishes":["nonfoil","foil"],"card_faces":[{"name":"Front"},{"name":"Back"}]}
             """.formatted(ID);
 
     @EnableTransactionManagement
@@ -105,15 +105,41 @@ class CardInventoryTest {
         filters.add("exclude.location", "Box 1");
         assertEquals(0, api.inventory("", 0, "name", filters).stacks());
         filters.clear();
+        var facets = api.facets();
+        assertEquals(4L, facets.get("color").get("U"));
+        assertEquals(4L, facets.get("identity").get("G"));
+        assertEquals(4L, facets.get("subtype").get("Equipment"));
+        assertEquals(4L, facets.get("cardType").get("Creature"));
+        filters.add("include.color", "R");
+        filters.add("exclude.identity", "W");
+        filters.add("include.subtype", "Elf");
+        filters.add("include.year", "2025");
+        filters.add("include.mana", "3");
+        filters.add("include.assigned", "Assigned");
+        filters.add("include.copies", "Multiple copies");
+        assertEquals(4, api.inventory("", 0, "name", filters).copies());
+        filters.add("exclude.color", "U");
+        assertEquals(0, api.inventory("", 0, "name", filters).copies());
+        filters.clear();
         var target = new CardController.Target(imported.id(), imported.version());
         assertThrows(APIException.class, () -> api.bulkEdit(new CardController.BulkEdit(
-                java.util.List.of(target, target), "NM", "Moved")));
+                java.util.List.of(target, target), "NM", "Moved", null)));
         assertEquals("Box 1", api.owned(ID).getFirst().location());
-        api.bulkEdit(new CardController.BulkEdit(java.util.List.of(target), null, "Moved"));
+        api.bulkEdit(new CardController.BulkEdit(java.util.List.of(target), null, "Moved", "foil"));
         var moved = api.owned(ID).getFirst();
         assertEquals("Moved", moved.location());
+        assertEquals("foil", moved.finish());
         assertEquals(1, api.owned(ID).size());
+        assertThrows(APIException.class, () -> api.bulkEdit(new CardController.BulkEdit(
+                java.util.List.of(new CardController.Target(moved.id(), moved.version())), null, null, "etched")));
         var extra = api.add(new CardController.Entry(ID, 1, "foil", "NM", "Second"));
+        assertEquals(new CardController.SetProgress("tst", "Test Edition", 1, 1, 5), api.sets().getFirst());
+        catalog.importCards(new BufferedReader(new StringReader(CARDS.replace(ID.toString(), UUID.randomUUID().toString())
+                .replace("001a", "002").replace("Example", "Another"))));
+        assertEquals(new CardController.SetProgress("tst", "Test Edition", 1, 2, 5), api.sets().getFirst());
+        filters.set("setCode", "other");
+        assertEquals(0, api.inventory("", 0, "name", filters).stacks());
+        filters.set("setCode", "tst");
         filters.set("direction", "asc");
         assertEquals(1, api.inventory("", 0, "quantity", filters).items().getFirst().quantity());
         filters.set("direction", "desc");
@@ -135,6 +161,7 @@ class CardInventoryTest {
         assertFalse(api.hasLibrary());
         api.createLibrary();
         assertTrue(api.export().isEmpty());
+        assertTrue(api.sets().isEmpty());
         assertEquals(0, api.inventory("", 0, "name", filters).copies());
         assertThrows(APIException.class, () -> api.remove(row.id(), row.version()));
         assertThrows(APIException.class, () -> api.edit(row.id(), row.version(), add));

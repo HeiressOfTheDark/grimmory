@@ -1,38 +1,42 @@
 <main [class]="adding || importing || selected() ? 'card-editor' : 'app-page app-page-full'">
   @if (adding || importing || selected()) {
     <header>
-      <button [disabled]="busy()" (click)="close()">&larr; Magic: The Gathering</button>
+      <button [disabled]="busy()" (click)="close()">&larr; {{libraryTitle}}</button>
     </header>
   } @else {
-    <app-page-header [pageHeader]="{title: 'Magic: The Gathering', count: inventory().copies + ' cards'}">
+    <app-page-header [pageHeader]="{title: libraryTitle, count: setsView ? sets().length + ' sets' : inventory().copies + ' cards'}">
       <div class="tools">
-        <app-browse-search-input [value]="filter" placeholder="Search collection" ariaLabel="Search collection"
-          clearLabel="Clear search" (valueChange)="searchCollection($event)" (entered)="searchCollection(filter,true)"
-          (cleared)="searchCollection('',true)" />
+        @if (setsView) {
+          <app-browse-search-input [value]="setSearch" placeholder="Search sets by name or code" ariaLabel="Search sets"
+            clearLabel="Clear search" (valueChange)="setSearch = $event" (cleared)="setSearch = ''" />
+        } @else {
+          <app-browse-search-input [value]="filter" placeholder="Search collection" ariaLabel="Search collection"
+            clearLabel="Clear search" (valueChange)="searchCollection($event)" (entered)="searchCollection(filter,true)"
+            (cleared)="searchCollection('',true)" />
+        }
         <div class="segment" role="group" aria-label="Collection view">
-          <button [attr.aria-pressed]="!list" (click)="list = false"><svg lucideGrid2x2></svg>Grid</button>
-          <button [attr.aria-pressed]="list" (click)="list = true"><svg lucideTable></svg>Table</button>
+          <button [attr.aria-pressed]="!setsView && !list" (click)="setsView = false; list = false"><svg lucideGrid2x2></svg>Grid</button>
+          <button [attr.aria-pressed]="!setsView && list" (click)="setsView = false; list = true"><svg lucideTable></svg>Table</button>
+          <button [attr.aria-pressed]="setsView" (click)="openSets()" [disabled]="busy()">Sets</button>
         </div>
-        <div class="segment">
-          <select aria-label="Sort by" [ngModel]="sort" (ngModelChange)="setSort($event)" [disabled]="busy()">
-            <option value="name">Name</option><option value="recent">Date added</option>
-            <option value="set">Set</option><option value="quantity">Quantity</option><option value="location">Location</option>
-          </select>
-          <button [attr.aria-label]="descending ? 'Sort ascending' : 'Sort descending'" [disabled]="busy()" (click)="descending = !descending; load()">
-            @if (descending) { <svg lucideArrowDown></svg> } @else { <svg lucideArrowUp></svg> }
+        @if (!setsView) {
+          <div class="segment">
+            <select aria-label="Sort by" [ngModel]="sort" (ngModelChange)="setSort($event)" [disabled]="busy()">
+              <option value="name">Name</option><option value="recent">Date added</option>
+              <option value="set">Set</option><option value="quantity">Quantity</option><option value="location">Location</option>
+            </select>
+            <button [attr.aria-label]="descending ? 'Sort ascending' : 'Sort descending'" [disabled]="busy()" (click)="descending = !descending; load()">
+              @if (descending) { <svg lucideArrowDown></svg> } @else { <svg lucideArrowUp></svg> }
+            </button>
+          </div>
+          <button class="filter-toggle" [attr.aria-expanded]="filtersOpen" [disabled]="busy()" (click)="toggleFilters()">
+            <svg lucideFunnel></svg>Filter @if (filterCount()) { ({{filterCount()}}) }
           </button>
-        </div>
-        <button class="filter-toggle" [attr.aria-expanded]="filtersOpen" [disabled]="busy()" (click)="toggleFilters()">
-          <svg lucideFunnel></svg>Filter @if (filterCount()) { ({{filterCount()}}) }
-        </button>
-        <button class="primary" [appMenuTriggerFor]="addMenu" [disabled]="busy() || !catalog()?.count"><svg lucidePlus></svg>Add<svg lucideChevronDown></svg></button>
-        <button class="more" aria-label="Collection options" [appMenuTriggerFor]="options" [disabled]="busy()"><svg lucideEllipsis></svg></button>
+          <button class="primary" [appMenuTriggerFor]="addMenu" [disabled]="busy() || !catalog()?.count"><svg lucidePlus></svg>Add<svg lucideChevronDown></svg></button>
+          <button class="more" aria-label="Collection options" [appMenuTriggerFor]="options" [disabled]="busy()"><svg lucideEllipsis></svg></button>
+        }
       </div>
     </app-page-header>
-    <app-menu #addMenu ariaLabel="Add cards">
-      <app-menu-item value="single" (selected)="reset(true)">Add physical card</app-menu-item>
-      <app-menu-item value="import" (selected)="reset(false); importing = true">Bulk import</app-menu-item>
-    </app-menu>
     <input #backup hidden type="file" accept=".json,application/json"
       (change)="backup.files?.[0] && restoreInventory(backup.files![0]); backup.value = ''">
     <app-menu #options ariaLabel="Collection options">
@@ -42,7 +46,7 @@
         <app-menu-item value="metadata" (selected)="showMetadata = !showMetadata">{{showMetadata ? 'Hide' : 'Show'}} condition and location</app-menu-item>
       }
       <app-menu-item value="export" (selected)="exportInventory()">Export all JSON</app-menu-item>
-      @if (catalog()?.count && !filter && !filterCount() && !inventory().stacks) {
+      @if (catalog()?.count && !filter && !filterCount() && !activeSet && !inventory().stacks) {
         <app-menu-item value="restore" (selected)="backup.click()">Restore JSON</app-menu-item>
       }
       @if (user()?.permissions?.admin) {
@@ -201,21 +205,39 @@
         <button [disabled]="busy() || cards.length < 40" (click)="search(resultPage+1)">Next</button>
       </div>
     }
+  } @else if (setsView) {
+    <p class="muted">Completion counts distinct collector numbers in the paper catalog, including variants. Extra copies count once.</p>
+    <div class="sets">
+      @for (set of visibleSets; track set.code) {
+        <button class="set-tile" (click)="openSet(set)" [disabled]="busy()">
+          <span class="set-heading">
+            <img #symbol loading="lazy" alt="" [src]="'https://svgs.scryfall.io/sets/' + set.code + '.svg'" (error)="symbol.hidden = true">
+            <span><strong>{{set.name}}</strong><br>{{set.code.toUpperCase()}} &middot; {{set.copies}} {{set.copies === 1 ? 'copy' : 'copies'}}</span>
+          </span>
+          <progress [value]="set.owned" [max]="set.total" [attr.aria-label]="set.name"></progress>
+          <span class="set-count">{{set.owned}} of {{set.total}} collected <strong>{{completion(set)}}%</strong></span>
+        </button>
+      } @empty { <p>{{setSearch ? 'No matching sets.' : 'Add cards to see your sets here.'}}</p> }
+    </div>
   } @else {
-    @if (filterCount() || filter) {
-      <div class="bar">{{inventory().stacks}} matching entries <button [disabled]="busy()" (click)="clearFilters()">Clear filters</button></div>
+    @if (filterCount() || filter || activeSet) {
+      <div class="bar">@if (activeSet) { <strong>{{activeSet.name}} ({{activeSet.code.toUpperCase()}})</strong> } {{inventory().stacks}} matching entries <button [disabled]="busy()" (click)="clearFilters()">Clear filters</button></div>
     }
     @if (marked.size) {
-      <div class="bar selection">
+      <div class="bar selection" [attr.inert]="busy() ? '' : null">
         <strong>{{marked.size}} selected</strong>
-        <button (click)="selectPage()">Select page</button>
+        <button (click)="selectPage()">{{pageSelected ? 'Deselect page' : 'Select page'}}</button>
+        <select aria-label="Bulk finish" [(ngModel)]="bulkFinish">
+          <option value="">Keep finish</option>
+          @for (f of sharedFinishes; track f) { <option>{{f}}</option> }
+        </select>
         <select aria-label="Bulk condition" [(ngModel)]="bulkGrade">
           <option value="">Keep condition</option>
           @for (g of ['Unknown','NM','LP','MP','HP','DMG']; track g) { <option>{{g}}</option> }
         </select>
         <label><input type="checkbox" [(ngModel)]="moveCards">Change location</label>
         @if (moveCards) { <input aria-label="New location" placeholder="Leave empty to unassign" maxlength="160" [(ngModel)]="bulkLocation"> }
-        <button class="primary" (click)="updateSelection()" [disabled]="busy() || (!bulkGrade && !moveCards)">Apply</button>
+        <button class="primary" (click)="updateSelection()" [disabled]="busy() || (!bulkGrade && !bulkFinish && !moveCards)">Apply</button>
         <button (click)="clearSelection()">Cancel</button>
       </div>
     }
@@ -229,17 +251,17 @@
       }
       <div class="results" [attr.inert]="busy() ? '' : null">
         @if (!inventory().items.length) {
-          <p>{{filter || filterCount() ? 'No matching entries.' : 'Your collection is empty.'}}</p>
+          <p>{{filter || filterCount() || activeSet ? 'No matching entries.' : 'Your collection is empty.'}}</p>
         } @else if (list) {
           <div class="table-wrap">
             <table>
-              <thead><tr><th><input type="checkbox" aria-label="Select page" [checked]="marked.size === inventory().items.length"
-                (change)="marked.size === inventory().items.length ? clearSelection() : selectPage()"></th>
+              <thead><tr><th><input type="checkbox" aria-label="Select page" [checked]="pageSelected"
+                (change)="selectPage()"></th>
                 <th>Name</th><th>Set</th><th>Number</th><th>Rarity</th><th>Qty</th><th>Finish</th><th>Condition</th><th>Location</th></tr></thead>
               <tbody>
                 @for (item of inventory().items; track item.id) {
                   <tr [appContextMenuFor]="actions" (contextmenu)="menuEntry = item" [class.marked]="marked.has(item.id)">
-                    <td><input type="checkbox" [attr.aria-label]="'Select ' + item.card.name" [checked]="marked.has(item.id)" (change)="toggleMark(item.id)"></td>
+                    <td><input type="checkbox" [attr.aria-label]="'Select ' + item.card.name" [checked]="marked.has(item.id)" (change)="toggleMark(item)"></td>
                     <td><button class="row-title" (click)="choose(item.card,item)" [disabled]="busy()">
                       @if (image(item.card); as url) { <img loading="lazy" [src]="url" alt=""> }{{item.card.name}}
                     </button></td>
@@ -254,7 +276,7 @@
           <div class="grid" [style.--card-size]="cardWidth + 'px'">
             @for (item of inventory().items; track item.id) {
               <article [class.marked]="marked.has(item.id)" [appContextMenuFor]="actions" (contextmenu)="menuEntry = item">
-                <button class="cover" (click)="marked.size ? toggleMark(item.id) : choose(item.card,item)" [disabled]="busy()">
+                <button class="cover" (click)="marked.size ? toggleMark(item) : choose(item.card,item)" [disabled]="busy()">
                   <span class="art">
                     @if (image(item.card); as url) { <img loading="lazy" [src]="url" [alt]="item.card.name"> }
                     <span class="quantity">&times;{{item.quantity}}</span>
@@ -264,24 +286,17 @@
                   <span>{{item.card.set_name}} &middot; #{{item.card.collector_number}}</span>
                   @if (showMetadata) { <span>{{item.grade}} &middot; {{item.location || 'Unassigned'}}</span> }
                 </button>
-                <input class="mark" type="checkbox" [attr.aria-label]="'Select ' + item.card.name" [checked]="marked.has(item.id)" (change)="toggleMark(item.id)">
+                <input class="mark" type="checkbox" [attr.aria-label]="'Select ' + item.card.name" [checked]="marked.has(item.id)" (change)="toggleMark(item)">
                 <button class="actions" [attr.aria-label]="'Actions for ' + item.card.name" (focus)="menuEntry = item" (click)="menuEntry = item" [appMenuTriggerFor]="actions"><svg lucideEllipsis></svg></button>
               </article>
             }
           </div>
         }
-        <app-menu #actions ariaLabel="Card actions">
-          @if (menuEntry; as item) {
-            <app-menu-item value="edit" (selected)="choose(item.card,item)">View or edit</app-menu-item>
-            <app-menu-item value="select" (selected)="toggleMark(item.id)">{{marked.has(item.id) ? 'Deselect' : 'Select'}}</app-menu-item>
-            <app-menu-item value="remove" variant="destructive" (selected)="remove(item)">Remove entry</app-menu-item>
-          }
-        </app-menu>
         @if (page || inventory().stacks > 40) {
           <div class="bar">
-            <button [disabled]="busy() || !page" (click)="load(page-1)">Previous</button>
+            <button [disabled]="busy() || !page" (click)="goToPage(page-1)">Previous</button>
             Page {{page+1}}
-            <button [disabled]="busy() || (page+1)*40 >= inventory().stacks" (click)="load(page+1)">Next</button>
+            <button [disabled]="busy() || (page+1)*40 >= inventory().stacks" (click)="goToPage(page+1)">Next</button>
           </div>
         }
       </div>
@@ -289,3 +304,16 @@
   }
   <footer>Card data and images from <a href="https://scryfall.com">Scryfall</a>. This collection manager is unofficial Fan Content permitted under the Fan Content Policy. Not approved/endorsed by Wizards. Portions of the materials used are property of Wizards of the Coast. ©Wizards of the Coast LLC.</footer>
 </main>
+
+<app-menu #addMenu ariaLabel="Add cards">
+  <app-menu-item value="single" (selected)="reset(true)">Add physical card</app-menu-item>
+  <app-menu-item value="import" (selected)="reset(false); importing = true">Bulk import</app-menu-item>
+</app-menu>
+
+<app-menu #actions ariaLabel="Card actions">
+  @if (menuEntry; as item) {
+    <app-menu-item value="edit" (selected)="choose(item.card,item)">View or edit</app-menu-item>
+    <app-menu-item value="select" (selected)="toggleMark(item)">{{marked.has(item.id) ? 'Deselect' : 'Select'}}</app-menu-item>
+    <app-menu-item value="remove" variant="destructive" (selected)="remove(item)">Remove entry</app-menu-item>
+  }
+</app-menu>

@@ -1,8 +1,16 @@
 {
   "cardFilters": {
+    "color": "Card color",
+    "identity": "Color identity",
+    "mana": "Mana value",
+    "cardType": "Types and supertypes",
+    "subtype": "Subtype",
+    "year": "Release year",
+    "assigned": "Location status",
+    "copies": "Copies per printing",
     "set": "Set",
     "rarity": "Rarity",
-    "type": "Card type",
+    "type": "Full type line",
     "artist": "Artist",
     "language": "Language",
     "finish": "Finish",

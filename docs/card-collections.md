@@ -11,6 +11,14 @@ Magic is opt-in. Under **Libraries**, select **+** and choose **Magic: The Gathe
 4. Matching entries increment atomically. A different printing, finish, condition or box gets a separate entry. Location comparison follows the database collation. Select an entry to edit or remove it. Edits that collide with another entry are rejected. Reload after a conflict.
 5. **Export all JSON** downloads the current user's complete inventory, including Scryfall IDs, string collector numbers and ownership details, regardless of the current filter. Store a copy outside the cluster. The export covers inventory, not artwork, catalog data or account settings.
 
+## Browse and update your collection
+
+Choose **Sets** to see expansions you own. Search by set code or name and select an expansion to browse its cards. Completion compares distinct collector numbers with the local paper catalog for that set, including variants. Extra languages, finishes and copies of one number count once. The copy total includes all of them. Set symbols load from Scryfall when available.
+
+Use **Filter** to include or exclude metadata values. Card color and color identity are separate. The copies filter counts a printing across finishes and locations in your collection.
+
+Select cards in Grid or Table to edit up to 500 entries across pages. **Select page** toggles the current page. Changing the search, sort or filters clears the selection. Choose a shared finish, condition or location and press **Apply**. A blank location with **Change location** checked unassigns the cards. A stale entry or a change that would merge stacks cancels the entire edit.
+
 ## Recover a collection
 
 Sign into the intended account, download or refresh the catalog, clear any filters and choose **Restore JSON** in an empty collection. Verify the entry count before confirming. The server assigns all rows to the signed-in user. A nonempty collection, duplicate stack, unavailable printing, unsupported finish or malformed ownership field prevents the entire restore. A failed restore does not erase existing data. If the connection drops, reload before retrying.

@@ -1,8 +1,9 @@
-import {afterNextRender, computed, Injector, Component, DestroyRef, ElementRef, inject, signal, viewChild} from '@angular/core';
+import {afterNextRender, computed, effect, Injector, Component, DestroyRef, ElementRef, inject, signal, viewChild} from '@angular/core';
 import {HttpClient, HttpErrorResponse} from '@angular/common/http';
 import {FormsModule} from '@angular/forms';
 import {firstValueFrom} from 'rxjs';
 import {API_CONFIG} from '../../core/config/api-config';
+import {PageTitleService} from '../../shared/service/page-title.service';
 import {UserService} from '../settings/user-management/user.service';
 
 import {AppPageHeaderComponent} from '../../shared/layout/page-header/app.page-header.component';
@@ -15,7 +16,18 @@ import {LucideFunnel, LucideGrid2x2, LucideTable, LucideArrowUp, LucideArrowDown
 import {BrowseFilterSectionComponent} from '../../shared/browse/filter-rail/filter-section.component';
 import type {BrowseFacetState, BrowseFilterGroup, BrowseFilterToggle} from '../../shared/browse/facets';
 
-const filterKeys = ['set', 'rarity', 'type', 'artist', 'language', 'finish', 'condition', 'location'];
+const filterKeys = ['set', 'color', 'identity', 'mana', 'cardType', 'subtype', 'type', 'rarity', 'year',
+  'artist', 'language', 'finish', 'condition', 'copies', 'assigned', 'location'];
+const colorNames: Record<string, string> = {W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green', C: 'Colorless'};
+
+interface SetProgress {
+  code: string;
+  name: string;
+  owned: number;
+  total: number;
+  copies: number;
+}
+
 type Counts = Record<string, Record<string, number>>;
 
 interface Face {
@@ -121,7 +133,54 @@ export class CardsComponent {
   showMetadata = false;
   descending = false;
   readonly owned = signal<Entry[]>([]);
-  readonly marked = new Set<number>();
+  readonly marked = new Map<number, Entry>();
+  bulkFinish = '';
+  setsView = false;
+  setSearch = '';
+  activeSet?: SetProgress;
+  readonly sets = signal<SetProgress[]>([]);
+
+  get visibleSets() {
+    const term = this.setSearch.trim().toLowerCase();
+    return this.sets().filter(set => (set.name + ' ' + set.code).toLowerCase().includes(term));
+  }
+
+  completion(set: SetProgress) {
+    return Math.floor(100 * set.owned / set.total);
+  }
+
+  openSets() {
+    clearTimeout(this.searchTimer);
+    return this.run(async () => {
+      const sets = await firstValueFrom(this.http.get<SetProgress[]>(this.url + '/sets'));
+      this.sets.set(sets);
+      this.clearSelection();
+      this.setsView = true;
+      this.host.nativeElement.scrollTop = 0;
+    });
+  }
+
+  openSet(set: SetProgress) {
+    this.activeSet = set;
+    this.setsView = false;
+    this.picks.set(new Map());
+    this.filter = '';
+    this.filtersOpen = false;
+    this.sort = 'set';
+    this.descending = false;
+    this.host.nativeElement.scrollTop = 0;
+    return this.load();
+  }
+
+  get pageSelected() {
+    return this.inventory().items.every(item => this.marked.has(item.id));
+  }
+
+  get sharedFinishes() {
+    return ['nonfoil', 'foil', 'etched'].filter(finish =>
+      Array.from(this.marked.values()).every(item => item.card.finishes.includes(finish)));
+  }
+
   bulkGrade = '';
   bulkLocation = '';
   moveCards = false;
@@ -148,28 +207,46 @@ export class CardsComponent {
   menuEntry?: Entry;
 
   selectPage() {
-    for (const item of this.inventory().items) this.marked.add(item.id);
+    const items = this.inventory().items;
+    const deselect = this.pageSelected;
+    const additions = items.filter(item => !this.marked.has(item.id));
+    if (!deselect && this.marked.size + additions.length > 500) {
+      this.error.set('Select up to 500 entries per edit.');
+      return;
+    }
+    for (const item of items) {
+      if (deselect) this.marked.delete(item.id);
+      else this.marked.set(item.id, item);
+    }
+    this.selectionChanged();
   }
 
-  toggleMark(id: number) {
-    if (this.marked.has(id)) this.marked.delete(id);
-    else this.marked.add(id);
+  toggleMark(item: Entry) {
+    if (this.marked.has(item.id)) this.marked.delete(item.id);
+    else if (this.marked.size < 500) this.marked.set(item.id, item);
+    else this.error.set('Select up to 500 entries per edit.');
+    this.selectionChanged();
+  }
+
+  private selectionChanged() {
     if (!this.marked.size) this.clearSelection();
+    if (!this.sharedFinishes.includes(this.bulkFinish)) this.bulkFinish = '';
   }
 
   clearSelection() {
     this.marked.clear();
+    this.bulkFinish = '';
     this.bulkGrade = '';
     this.bulkLocation = '';
     this.moveCards = false;
   }
 
   updateSelection() {
-    const targets = this.inventory().items.filter(item => this.marked.has(item.id)).map(({id, version}) => ({id, version}));
-    if (!targets.length || (!this.bulkGrade && !this.moveCards)) return;
+    const targets = Array.from(this.marked.values()).map(({id, version}) => ({id, version}));
+    if (!targets.length || (!this.bulkGrade && !this.bulkFinish && !this.moveCards)) return;
     return this.run(async () => {
       await firstValueFrom(this.http.put(this.url + '/bulk', {
-        targets, grade: this.bulkGrade || null, location: this.moveCards ? this.bulkLocation : null,
+        targets, finish: this.bulkFinish || null, grade: this.bulkGrade || null, location: this.moveCards ? this.bulkLocation : null,
       }));
       this.dirty = true;
       this.message.set('Updated ' + targets.length + ' entries.');
@@ -178,6 +255,7 @@ export class CardsComponent {
   }
 
   browseMetadata(key: string, value: string) {
+    this.activeSet = undefined;
     this.collectionScroll = 0;
     this.close();
     this.filter = '';
@@ -206,7 +284,7 @@ export class CardsComponent {
   readonly groups = computed<BrowseFilterGroup[]>(() => filterKeys.map(key => ({
     key, labelKey: 'cardFilters.' + key, multiValued: false, picks: this.picks(),
     values: Object.entries(this.counts()[key] ?? {}).map(([value, count]) => ({
-      facetKey: key, value, count, label: key === 'language' ? value.toUpperCase() : value || 'Unassigned',
+      facetKey: key, value, count, label: key === 'color' || key === 'identity' ? colorNames[value] ?? value : key === 'language' ? value.toUpperCase() : value || 'Unassigned',
     })),
   })));
   sort = 'name';
@@ -217,7 +295,14 @@ export class CardsComponent {
   grade = 'Unknown';
   location = '';
 
+  readonly libraryTitle = 'Magic: The Gathering';
+
   constructor() {
+    const pageTitle = inject(PageTitleService);
+    effect(() => {
+      const card = this.selected();
+      pageTitle.setPageTitle(card ? this.libraryTitle + '/' + card.name : this.libraryTitle);
+    });
     this.destroy.onDestroy(() => { clearTimeout(this.timer); clearTimeout(this.searchTimer); });
     void this.status();
     void this.load();
@@ -277,13 +362,15 @@ export class CardsComponent {
   }
 
   clearFilters() {
+    this.activeSet = undefined;
     this.picks.set(new Map());
     this.filter = '';
     return this.load();
   }
 
-  private async refresh(page: number): Promise<void> {
+  private async refresh(page: number, keepSelection = false): Promise<void> {
     const params: Record<string, string | number | string[]> = {q: this.filter, sort: this.sort, direction: this.descending ? 'desc' : 'asc', page};
+    if (this.activeSet) params['setCode'] = this.activeSet.code;
     for (const [key, values] of this.picks()) {
       for (const state of ['included', 'excluded']) {
         const selected = Array.from(values).filter(([, pick]) => pick === state).map(([value]) => value);
@@ -295,7 +382,7 @@ export class CardsComponent {
       await this.refresh(0);
       return;
     }
-    this.clearSelection();
+    if (!keepSelection) this.clearSelection();
     this.menuEntry = undefined;
     this.inventory.set(data);
     this.page = page;
@@ -330,6 +417,7 @@ export class CardsComponent {
         return;
       }
       this.message.set('Restored ' + rows.length + ' entries.');
+      this.activeSet = undefined;
       this.picks.set(new Map());
       this.filter = '';
       this.dirty = true;
@@ -345,6 +433,13 @@ export class CardsComponent {
       link.download = 'grimmory-mtg-' + new Date().toISOString().slice(0, 10) + '.json';
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    });
+  }
+
+  goToPage(page: number) {
+    return this.run(async () => {
+      await this.refresh(page, true);
+      this.host.nativeElement.scrollTop = 0;
     });
   }
 
@@ -432,6 +527,7 @@ export class CardsComponent {
       }));
       await firstValueFrom(this.http.post(this.url + '/import', {entries}));
       this.close();
+      this.activeSet = undefined;
       this.picks.set(new Map());
       this.filter = '';
       this.dirty = true;
