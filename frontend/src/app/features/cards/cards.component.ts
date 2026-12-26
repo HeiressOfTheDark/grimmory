@@ -1,3 +1,5 @@
+import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
+import {NavigationSkipped, NavigationSkippedCode, Router} from '@angular/router';
 import {afterNextRender, computed, effect, Injector, Component, DestroyRef, ElementRef, inject, signal, viewChild} from '@angular/core';
 import {HttpClient, HttpErrorResponse} from '@angular/common/http';
 import {FormsModule} from '@angular/forms';
@@ -326,6 +328,17 @@ export class CardsComponent {
   readonly libraryTitle = 'Magic: The Gathering';
 
   constructor() {
+    inject(Router).events.pipe(takeUntilDestroyed()).subscribe(event => {
+      if (event instanceof NavigationSkipped && event.code === NavigationSkippedCode.IgnoredSameUrlNavigation
+          && event.url === '/cards/mtg' && !this.busy()) {
+        this.setsView = false;
+        if (this.activeSet) {
+          this.activeSet = undefined;
+          this.dirty = true;
+        }
+        this.close();
+      }
+    });
     const pageTitle = inject(PageTitleService);
     effect(() => {
       const card = this.selected();

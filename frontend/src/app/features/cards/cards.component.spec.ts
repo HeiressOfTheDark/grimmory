@@ -1,3 +1,5 @@
+import {provideRouter} from '@angular/router';
+import {RouterTestingHarness} from '@angular/router/testing';
 import {Title} from '@angular/platform-browser';
 import {signal} from '@angular/core';
 import {provideHttpClient} from '@angular/common/http';
@@ -9,6 +11,31 @@ import {getTranslocoModule} from '../../core/testing/transloco-testing';
 import {CardsComponent} from './cards.component';
 
 describe('personal card collection', () => {
+  it('returns from a card to the collection when the sidebar navigates to MTG again', async () => {
+    TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
+      provideRouter([{path: 'cards/mtg', component: CardsComponent}]),
+      provideHttpClient(), provideHttpClientTesting(),
+      {provide: UserService, useValue: {currentUser: signal(null)}},
+    ]});
+    const harness = await RouterTestingHarness.create();
+    const component = await harness.navigateByUrl('/cards/mtg', CardsComponent);
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne(r => r.url.endsWith('/catalog')).flush({count: 20});
+    http.expectOne(r => r.url.endsWith('/cards')).flush({items: [], stacks: 0, copies: 0});
+    await harness.fixture.whenStable();
+    component.choose({
+      id: 'test', name: 'Example', set: 'tst', set_name: 'Test', collector_number: '1',
+      lang: 'en', rarity: 'common', finishes: ['nonfoil'], scryfall_uri: '',
+    });
+    harness.detectChanges();
+    expect(harness.routeNativeElement?.querySelector('.card-editor')).toBeTruthy();
+
+    await harness.navigateByUrl('/cards/mtg');
+    expect(component.selected()).toBeNull();
+    expect(harness.routeNativeElement?.querySelector('.card-editor')).toBeNull();
+    http.verify();
+  });
+
   it('imports an export into a populated collection after confirmation', async () => {
     TestBed.configureTestingModule({imports: [getTranslocoModule()], providers: [
       provideHttpClient(), provideHttpClientTesting(),
